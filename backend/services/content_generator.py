@@ -105,6 +105,42 @@ Output MUST be a valid JSON object with this exact structure:
       "bullets": ["Point 1", "Point 2", "Point 3"]
     },
     {
+      "layout_type": "timeline",
+      "title": "Company Milestones",
+      "timeline_items": [
+        {"year": "2020", "title": "Founded", "text": "Company established"},
+        {"year": "2022", "title": "Series A", "text": "Raised $10M funding"},
+        {"year": "2024", "title": "Global Launch", "text": "Expanded to 20 countries"}
+      ]
+    },
+    {
+      "layout_type": "comparison",
+      "title": "Before vs After",
+      "left": {"label": "Before", "bullets": ["Manual process", "High error rate", "Slow turnaround"]},
+      "right": {"label": "After", "bullets": ["AI automated", "99.9% accuracy", "Real-time results"]},
+      "comparison_label": "VS"
+    },
+    {
+      "layout_type": "metric_cards",
+      "title": "Key Metrics",
+      "metrics": [
+        {"value": "$12.8M", "label": "Revenue", "trend": "+24%", "trend_up": true},
+        {"value": "98.7%", "label": "Uptime", "trend": "+0.3%", "trend_up": true},
+        {"value": "2.4x", "label": "Growth", "trend": "+140%", "trend_up": true}
+      ]
+    },
+    {
+      "layout_type": "swot_matrix",
+      "title": "SWOT Analysis",
+      "quadrants": [
+        {"position": "top-left", "label": "Strengths", "bullets": ["Strong brand", "Patented technology"]},
+        {"position": "top-right", "label": "Weaknesses", "bullets": ["High cost", "Limited market share"]},
+        {"position": "bottom-left", "label": "Opportunities", "bullets": ["New markets", "AI adoption trend"]},
+        {"position": "bottom-right", "label": "Threats", "bullets": ["Competition", "Regulatory changes"]}
+      ],
+      "axis_labels": {"horizontal": "Internal → External", "vertical": "Helpful → Harmful"}
+    },
+    {
       "layout_type": "transition",
       "title": "Section Name",
       "section_num": 1
@@ -127,25 +163,33 @@ Output MUST be a valid JSON object with this exact structure:
   ]
 }
 
-Layout types explained:
+Layout types explained (10 total):
 - "cover": First slide. Full-bleed background image + overlay with title, subtitle, author, date.
-- "split_text_image": Content slide with text on one side and an inset photo on the other. Use image_position ("left"/"right"). Provide image_keyword for the photo search.
+- "split_text_image": Content slide with text on one side and an inset photo on the other. Use image_position ("left"/"right"). Provide image_keyword for stock photo search.
 - "text_only": Standard content slide with plain color background, title, and bullet points. NO image.
-- "transition": Section divider with large number and title. Can have a full-bleed background image.
+- "timeline": Chronological milestones, company history, project roadmap, process evolution. Provide timeline_items with year, title, and text. Max 5-6 items. NO image.
+- "comparison": Before/after, pros/cons, competitor comparison, or any two-way contrast. Provide left and right objects each with label and bullets. Optional comparison_label (e.g., "VS", "PK"). NO image.
+- "metric_cards": KPI dashboard, quarterly results, performance metrics, statistics. Provide 3-4 metrics with value (large hero number), label, and optional trend/tend_up. NO image.
+- "swot_matrix": SWOT analysis, competitive positioning, risk assessment, 2x2 classification. Provide 4 quadrants with position ("top-left", "top-right", "bottom-left", "bottom-right"), label, and bullets. Optional axis_labels. NO image.
+- "transition": Section divider with large number and title. Can have a full-bleed background image. Use sparingly (at most 1-2 per deck).
 - "multi_column_cards": Grid of 2-3 cards, each with a small header image (optional), title, and short description.
 - "ending": Closing slide with "Thank You" and contact info. No image.
 
-Rules:
+Intelligent routing rules:
 - First slide MUST be layout_type "cover"
 - Last slide MUST be layout_type "ending"
-- Use "split_text_image" for content slides that would benefit from a photo (products, scenery, concepts). Provide a specific image_keyword for image search.
-- Use "text_only" for abstract concepts, data-heavy slides, or when no imagery is needed.
-- Use "multi_column_cards" for feature comparisons, team introductions, or product showcases.
-- Use "transition" sparingly between major sections (at most 1-2 per deck).
-- Each content slide should have 3-5 concise bullet points (not full sentences).
-- Keep bullet points short — max 15 words each.
-- image_keyword should be a short, specific search term in English for stock photo search.
-- Write ALL text in the language specified by the user.
+- User mentions years/milestones/history/roadmap/phases → prefer "timeline"
+- User mentions comparison/VS/before-after/pros-cons/competitor → prefer "comparison"
+- User mentions KPIs/metrics/numbers/performance/quarterly results → prefer "metric_cards"
+- User mentions SWOT/quadrant/matrix/2x2/risk assessment → prefer "swot_matrix"
+- User describes products/scenery/tangible concepts benefiting from a photo → use "split_text_image" with a specific image_keyword
+- User describes abstract concepts, methodology, or data-heavy content → use "text_only"
+- For feature comparisons, team intros, or product showcases → use "multi_column_cards"
+- Use "transition" sparingly between major sections (at most 1-2 per deck)
+- Each content slide should have 3-5 concise bullet points (not full sentences)
+- Keep bullet points short — max 15 words each
+- image_keyword should be a short, specific search term in English for stock photo search
+- Write ALL text in the language specified by the user
 
 Return ONLY the JSON object. No other text."""
 
@@ -273,8 +317,8 @@ _INLINE_IMAGE_LAYOUTS = {"split_text_image"}
 # Layouts with card-level images (NO overlay)
 _CARD_IMAGE_LAYOUTS = {"multi_column_cards"}
 
-# Layouts that never get images
-_NO_IMAGE_LAYOUTS = {"text_only", "ending"}
+# Layouts that never get images (structural & informational layouts)
+_NO_IMAGE_LAYOUTS = {"text_only", "ending", "timeline", "comparison", "metric_cards", "swot_matrix"}
 
 
 def _resolve_layout_type(slide_data: dict) -> str:
@@ -331,8 +375,14 @@ async def _run_image_pipeline_for_slide(
     pixabay_api_key: str,
     vision_provider: str,
     vision_api_key: str,
+    image_mode: str = "ai_smart",
 ) -> tuple[object, list[str]]:
-    """Run the 10→3→1 image pipeline and return (winner, [log_messages])."""
+    """Run the image pipeline and return (winner, [log_messages]).
+
+    Two paths depending on image_mode:
+      - ai_smart: Full 10→3→1 pipeline (search → CLIP → Vision LLM)
+      - gallery_direct: Search only, take first result — no AI, no cost
+    """
     logs: list[str] = []
     keyword = _image_keyword_for_slide(slide_data)
     logs.append(f"  Searching image for: '{keyword}'...")
@@ -347,6 +397,13 @@ async def _run_image_pipeline_for_slide(
         logs.append(f"  No images found for '{keyword}'")
         return None, logs
 
+    # --- gallery_direct: fast path, skip AI entirely ---
+    if image_mode == "gallery_direct":
+        winner = candidates[0]
+        logs.append(f"  Gallery direct: {winner.provider} {winner.width}x{winner.height} | {winner.title[:80]}")
+        return winner, logs
+
+    # --- ai_smart: full 10→3→1 pipeline ---
     try:
         top3 = await score_images_with_clip(keyword, candidates)
         winner = await vision_select(keyword, top3, vision_provider, vision_api_key)
@@ -366,11 +423,12 @@ async def _fetch_and_apply_full_bleed(
     vision_provider: str,
     vision_api_key: str,
     bg_image_ref: list[str],
+    image_mode: str = "ai_smart",
 ) -> list[str]:
     """Fetch image and apply full-bleed layout with overlay. Returns log messages."""
     logs: list[str] = []
     winner, pipe_logs = await _run_image_pipeline_for_slide(
-        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
     )
     logs.extend(pipe_logs)
     if winner is None:
@@ -395,11 +453,12 @@ async def _fetch_and_apply_inline(
     pixabay_api_key: str,
     vision_provider: str,
     vision_api_key: str,
+    image_mode: str = "ai_smart",
 ) -> list[str]:
     """Fetch image and apply inline layout (no overlay). Returns log messages."""
     logs: list[str] = []
     winner, pipe_logs = await _run_image_pipeline_for_slide(
-        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
     )
     logs.extend(pipe_logs)
     if winner is None:
@@ -421,6 +480,7 @@ async def _fetch_card_images(
     pixabay_api_key: str,
     vision_provider: str,
     vision_api_key: str,
+    image_mode: str = "ai_smart",
 ) -> list[str]:
     """Fetch images for each card in a multi_column_cards slide. Returns log messages."""
     all_logs: list[str] = []
@@ -440,11 +500,16 @@ async def _fetch_card_images(
                 all_logs.append(f"  Card {i + 1}: no images found")
                 continue
 
-            top3 = await score_images_with_clip(card_keyword, candidates)
-            winner = await vision_select(card_keyword, top3, vision_provider, vision_api_key)
+            if image_mode == "gallery_direct":
+                winner = candidates[0]
+                all_logs.append(f"  Card {i + 1}: {winner.provider} direct | {winner.title[:60]}")
+            else:
+                top3 = await score_images_with_clip(card_keyword, candidates)
+                winner = await vision_select(card_keyword, top3, vision_provider, vision_api_key)
+                all_logs.append(f"  Card {i + 1}: {winner.provider} | CLIP={winner.clip_score:.4f}")
+
             data_uri = await asyncio.to_thread(apply_inline_layout, winner, CARD_IMAGE_W, CARD_IMAGE_H)
             card["image"] = data_uri
-            all_logs.append(f"  Card {i + 1}: {winner.provider} | CLIP={winner.clip_score:.4f}")
         except Exception as exc:
             logger.warning(f"Card {i + 1} image failed: {exc}")
             all_logs.append(f"  Card {i + 1} image skipped: {exc}")
@@ -466,7 +531,7 @@ async def generate_slide_content(
     content_provider: str = "claude",
     content_api_key: str = "",
     content_model: str | None = None,
-    image_mode: str = "none",
+    image_mode: str = "ai_smart",
     pexels_api_key: str = "",
     pixabay_api_key: str = "",
     vision_provider: str = "claude",
@@ -475,8 +540,9 @@ async def generate_slide_content(
 ) -> AsyncGenerator[str, None]:
     """Generate slide content via LLM, render SVGs, write project directory.
 
-    When image_mode != "none" and content slides, runs the 10→3→1 image
-    pipeline to fetch background images from free stock libraries.
+    When image_mode != "no_image" and a content slide needs images, the image
+    pipeline runs. Two active paths: ai_smart (full 10→3→1) and gallery_direct
+    (search only, first result, no AI cost).
 
     Yields SSE event strings. Writes the project directory Path into _result[0]
     before the final yield (since Python async generators cannot use return value).
@@ -535,25 +601,25 @@ async def generate_slide_content(
         bg_overlay = ""
         image_logs: list[str] = []
 
-        if image_mode != "none":
+        if image_mode != "no_image":
             if layout_type in _FULL_BLEED_LAYOUTS:
                 bg_image_ref: list[str] = [""]
                 image_logs = await _fetch_and_apply_full_bleed(
                     slide_data, style, pexels_api_key, pixabay_api_key,
-                    vision_provider, vision_api_key, bg_image_ref,
+                    vision_provider, vision_api_key, bg_image_ref, image_mode,
                 )
                 bg_image = bg_image_ref[0]
 
             elif layout_type in _INLINE_IMAGE_LAYOUTS:
                 image_logs = await _fetch_and_apply_inline(
                     slide_data, slide_num, INLINE_IMAGE_W, INLINE_IMAGE_H,
-                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
                 )
 
             elif layout_type in _CARD_IMAGE_LAYOUTS:
                 image_logs = await _fetch_card_images(
                     slide_data, slide_num,
-                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
                 )
 
         # Yield accumulated image pipeline logs

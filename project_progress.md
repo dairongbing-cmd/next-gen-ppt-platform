@@ -40,6 +40,8 @@
   - [x] 全屏背景+蒙层仅限 cover / transition 或 use_as_background: true
   - [x] 向前兼容旧 type 字段自动映射至新 layout_type
   - [x] LLM 系统提示词升级为 layout_type + image_keyword 驱动
+  - [x] 新增 4 种高级排版布局（timeline / comparison / metric_cards / swot_matrix）— 深度参考 ppt-master 原生模板设计资产
+  - [x] LLM System Prompt 智能路由升级：根据用户输入信号自动映射至新布局
 
 ### 阶段四：前端现代化双栏工作台搭建与联调
 - [x] 初始化 Next.js + Tailwind CSS + Shadcn UI 项目
@@ -59,13 +61,14 @@
 
 ## Current Focus
 
-**当前阶段**：阶段四 ✅ 已完成 → 排版布局系统重构已完成 → 准备进入阶段五
+**当前阶段**：阶段五 — 模板库丰富化 → 准备 Docker 化部署
 
-**最近完成**：布局系统重构 — 修复"万物皆背景"Bug
-- 新增 5 种 layout_type：cover / transition / text_only / split_text_image / multi_column_cards
-- 全屏背景+蒙层仅用于封面和过渡页；内容插图使用局部区域，保持图片高清明亮
-- LLM 系统提示词升级，自动输出 image_keyword 驱动配图搜索
-- 向前兼容旧 type 字段
+**最近完成**：Template Enrichment — 深度参考 ppt-master 原生设计资产，新增 4 种高级排版
+- 新增 layout_type：timeline（时间线）、comparison（两栏对比）、metric_cards（大数字指标卡）、swot_matrix（四象限分析）
+- 从 ppt-master 提取核心设计规范：60-30-10 色彩法则、克制几何装饰（opacity 0.02-0.15）、比例驱动排版、11 种布局模式库
+- LLM System Prompt 升级至 10 种布局 + 智能路由规则（关键词信号 → 布局映射）
+- 紧急 Bug 修复：状态污染（slide_data 脏键清除）+ rgba 蒙层（glassmorphism light 纯色化）+ 全分辨率下载
+- 当前布局总数：10（cover / transition / text_only / split_text_image / multi_column_cards / timeline / comparison / metric_cards / swot_matrix / ending）
 
 **当前任务**：Docker 化部署，docker-compose up 一键启动全栈
 

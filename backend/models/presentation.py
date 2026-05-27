@@ -20,8 +20,8 @@ class GeneratePresentationRequest(BaseModel):
         description="Tone: professional, casual, educational, sales_pitch",
     )
     image_mode: str = Field(
-        default="ai_search",
-        description="Image sourcing: ai_search, stock_search, none",
+        default="ai_smart",
+        description="Image sourcing: ai_smart (full CLIP+Vision pipeline), gallery_direct (first search result, no AI), no_image (no images)",
     )
     include_title_slide: bool = Field(default=True)
 

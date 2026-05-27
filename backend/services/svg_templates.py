@@ -476,6 +476,457 @@ def multi_column_cards_slide(
 
 
 # ---------------------------------------------------------------------------
+# Template: Timeline Slide (时间线 / 发展历程)
+# ---------------------------------------------------------------------------
+
+TIMELINE_AXIS_Y = 400
+TIMELINE_AXIS_START_X = 160
+TIMELINE_AXIS_END_X = 1120
+TIMELINE_NODE_R = 7
+TIMELINE_CARD_W = 210
+TIMELINE_CARD_H = 100
+TIMELINE_ABOVE_Y = 175
+TIMELINE_BELOW_Y = 470
+
+
+def timeline_slide(
+    slide_title: str,
+    timeline_items: list[dict],
+    slide_num: int = 1,
+    total: int = 1,
+    style: str = "magazine",
+) -> str:
+    """Generate a timeline / milestone slide with alternating items along a central axis.
+
+    Milestones alternate above and below the axis for visual rhythm (wave pattern).
+    Each item has a year badge, title, and short description, connected to the axis
+    by a thin vertical line.
+    """
+    p = _pal(style)
+    esc_title = _esc(slide_title)
+
+    n_items = max(len(timeline_items), 1)
+    items = timeline_items[:6]  # Max 6 for readability
+
+    # Calculate evenly-spaced positions along the axis
+    if n_items == 1:
+        positions = [(TIMELINE_AXIS_START_X + TIMELINE_AXIS_END_X) // 2]
+    else:
+        step = (TIMELINE_AXIS_END_X - TIMELINE_AXIS_START_X) / (n_items - 1)
+        positions = [TIMELINE_AXIS_START_X + i * step for i in range(n_items)]
+
+    item_svgs: list[str] = []
+    for i, item in enumerate(items):
+        cx = int(positions[i])
+        year = _esc(str(item.get("year", "")))
+        item_title = _esc(item.get("title", f"Milestone {i + 1}"))
+        item_text = _esc(item.get("text", ""))
+
+        # Alternate above/below
+        is_above = (i % 2 == 0)
+        card_y = TIMELINE_ABOVE_Y if is_above else TIMELINE_BELOW_Y
+
+        # Connector line from axis to card center
+        line_y1 = TIMELINE_AXIS_Y + TIMELINE_NODE_R if is_above else TIMELINE_AXIS_Y - TIMELINE_NODE_R
+        line_y2 = card_y + TIMELINE_CARD_H if is_above else card_y
+        item_svgs.append(
+            f'  <line x1="{cx}" y1="{line_y1}" x2="{cx}" y2="{line_y2}" '
+            f'stroke="{p["muted"]}" stroke-width="1" opacity="0.25" />'
+        )
+
+        # Card background
+        card_left = cx - TIMELINE_CARD_W // 2
+        rx = 6
+        item_svgs.append(
+            f'  <rect x="{card_left}" y="{card_y}" width="{TIMELINE_CARD_W}" '
+            f'height="{TIMELINE_CARD_H}" fill="{p["light"]}" rx="{rx}" />'
+        )
+
+        # Year badge — positioned overlapping the card's top edge
+        badge_w = 72
+        badge_h = 26
+        badge_x = cx - badge_w // 2
+        badge_y = card_y - badge_h // 2
+        item_svgs.append(
+            f'  <rect x="{badge_x}" y="{badge_y}" width="{badge_w}" height="{badge_h}" '
+            f'fill="{p["bar"]}" rx="4" />'
+        )
+        item_svgs.append(
+            f'  <text x="{cx}" y="{badge_y + 18}" font-family="sans-serif" '
+            f'font-size="14" font-weight="bold" fill="#FFFFFF" text-anchor="middle">'
+            f"{year}</text>"
+        )
+
+        # Card title
+        title_y = card_y + 32
+        item_svgs.append(
+            f'  <text x="{cx}" y="{title_y}" font-family="sans-serif" '
+            f'font-size="17" font-weight="bold" fill="{p["text"]}" text-anchor="middle">'
+            f"{item_title}</text>"
+        )
+
+        # Card body text (wrapped)
+        body_lines = _wrap_text(item_text, max_chars_per_line=22)
+        body_y = title_y + 22
+        for line in body_lines[:2]:  # Max 2 lines in card
+            esc_line = _esc(line)
+            item_svgs.append(
+                f'  <text x="{cx}" y="{body_y}" font-family="sans-serif" '
+                f'font-size="13" fill="{p["muted"]}" text-anchor="middle">{esc_line}</text>'
+            )
+            body_y += 18
+
+    timeline_block = "\n".join(item_svgs)
+
+    return dedent(f"""\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
+  <rect x="0" y="0" width="{W}" height="{H}" fill="{p['bg']}" />
+  <rect x="80" y="80" width="{W - 160}" height="70" fill="{p['light']}" rx="4" />
+  <rect x="80" y="80" width="8" height="70" fill="{p['bar']}" />
+  <text x="110" y="124" font-family="sans-serif" font-size="28" font-weight="bold" fill="{p['text']}">
+    {esc_title}
+  </text>
+  <!-- Central axis -->
+  <line x1="{TIMELINE_AXIS_START_X}" y1="{TIMELINE_AXIS_Y}" x2="{TIMELINE_AXIS_END_X}" y2="{TIMELINE_AXIS_Y}"
+        stroke="{p['bar']}" stroke-width="2" opacity="0.4" />
+  <!-- Axis start/end caps -->
+  <circle cx="{TIMELINE_AXIS_START_X}" cy="{TIMELINE_AXIS_Y}" r="4" fill="{p['bar']}" opacity="0.6" />
+  <circle cx="{TIMELINE_AXIS_END_X}" cy="{TIMELINE_AXIS_Y}" r="4" fill="{p['bar']}" opacity="0.6" />
+  <!-- Milestone nodes -->
+{chr(10).join(f'  <circle cx="{int(positions[i])}" cy="{TIMELINE_AXIS_Y}" r="{TIMELINE_NODE_R}" fill="{p["bar"]}" />' for i in range(n_items))}
+{timeline_block}
+  <text x="{W - 120}" y="{H - 40}" font-family="sans-serif" font-size="14" fill="{p['muted']}" text-anchor="end">
+    {slide_num} / {total}
+  </text>
+  <rect x="0" y="{H - 3}" width="{W}" height="3" fill="{p['bar']}" opacity="0.5" />
+</svg>""")
+
+
+# ---------------------------------------------------------------------------
+# Template: Comparison Slide (两栏对比)
+# ---------------------------------------------------------------------------
+
+COMPARISON_LEFT_X = 80
+COMPARISON_RIGHT_X = 680
+COMPARISON_COL_W = 520
+COMPARISON_COL_CONTENT_Y = 210
+COMPARISON_CENTER_X = 640
+
+
+def comparison_slide(
+    slide_title: str,
+    left: dict,
+    right: dict,
+    comparison_label: str = "VS",
+    slide_num: int = 1,
+    total: int = 1,
+    style: str = "magazine",
+) -> str:
+    """Generate a side-by-side comparison slide with two columns and a center divider.
+
+    Each column has a colored top bar, a label heading, and bullet points.
+    A center badge with the comparison_label (e.g., "VS") separates the two sides.
+    """
+    p = _pal(style)
+    esc_title = _esc(slide_title)
+
+    left_label = _esc(left.get("label", "A"))
+    right_label = _esc(right.get("label", "B"))
+    left_bullets = left.get("bullets", [])
+    right_bullets = right.get("bullets", [])
+    esc_comp = _esc(comparison_label)
+
+    def _render_column(cx: int, label: str, bullets: list[str], top_bar_color: str) -> str:
+        lines: list[str] = []
+        # Top accent bar
+        lines.append(
+            f'  <rect x="{cx}" y="{COMPARISON_COL_CONTENT_Y - 20}" width="{COMPARISON_COL_W}" '
+            f'height="6" fill="{top_bar_color}" rx="2" />'
+        )
+        # Column label
+        col_title_y = COMPARISON_COL_CONTENT_Y + 18
+        lines.append(
+            f'  <text x="{cx + COMPARISON_COL_W // 2}" y="{col_title_y}" font-family="sans-serif" '
+            f'font-size="24" font-weight="bold" fill="{p["text"]}" text-anchor="middle">'
+            f"{label}</text>"
+        )
+        # Bullet points
+        bullet_y = col_title_y + 36
+        for bullet_text in bullets:
+            esc_bullet = _esc(bullet_text)
+            lines.append(
+                f'  <circle cx="{cx + 20}" cy="{bullet_y - 4}" r="4" fill="{p["bar"]}" />'
+            )
+            lines.append(
+                f'  <text x="{cx + 40}" y="{bullet_y}" font-family="sans-serif" '
+                f'font-size="17" fill="{p["text"]}">{esc_bullet}</text>'
+            )
+            bullet_y += 34
+        return "\n".join(lines)
+
+    left_block = _render_column(COMPARISON_LEFT_X, left_label, left_bullets, p["bar"])
+    # Right column uses a complementary color derived from bar with shifted hue
+    right_bar = p.get("accent", p["bar"])
+    right_block = _render_column(COMPARISON_RIGHT_X, right_label, right_bullets, right_bar)
+
+    return dedent(f"""\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
+  <rect x="0" y="0" width="{W}" height="{H}" fill="{p['bg']}" />
+  <rect x="80" y="80" width="{W - 160}" height="70" fill="{p['light']}" rx="4" />
+  <rect x="80" y="80" width="8" height="70" fill="{p['bar']}" />
+  <text x="110" y="124" font-family="sans-serif" font-size="28" font-weight="bold" fill="{p['text']}">
+    {esc_title}
+  </text>
+  <!-- Center divider line -->
+  <line x1="{COMPARISON_CENTER_X}" y1="{COMPARISON_COL_CONTENT_Y - 20}" x2="{COMPARISON_CENTER_X}" y2="620"
+        stroke="{p['muted']}" stroke-width="1" opacity="0.3" />
+  <!-- Center VS badge -->
+  <circle cx="{COMPARISON_CENTER_X}" cy="400" r="24" fill="{p['bar']}" />
+  <text x="{COMPARISON_CENTER_X}" y="406" font-family="sans-serif" font-size="14"
+        font-weight="bold" fill="#FFFFFF" text-anchor="middle">{esc_comp}</text>
+{left_block}
+{right_block}
+  <text x="{W - 120}" y="{H - 40}" font-family="sans-serif" font-size="14" fill="{p['muted']}" text-anchor="end">
+    {slide_num} / {total}
+  </text>
+  <rect x="0" y="{H - 3}" width="{W}" height="3" fill="{p['bar']}" opacity="0.5" />
+</svg>""")
+
+
+# ---------------------------------------------------------------------------
+# Template: Metric Cards Slide (大数字指标卡片)
+# ---------------------------------------------------------------------------
+
+def metric_cards_slide(
+    slide_title: str,
+    metrics: list[dict],
+    slide_num: int = 1,
+    total: int = 1,
+    style: str = "magazine",
+) -> str:
+    """Generate a KPI/metrics dashboard slide with large hero numbers.
+
+    Each metric card features a giant number as the focal point, a descriptive label,
+    and an optional trend indicator with green (up) or red (down) coloring.
+    """
+    p = _pal(style)
+    esc_title = _esc(slide_title)
+
+    n = min(max(len(metrics), 3), 4)  # 3-4 cards
+    metrics = metrics[:n]
+
+    # Dynamically size cards
+    if n == 3:
+        card_w = 370
+        gap = 20
+    else:
+        card_w = 275
+        gap = 20
+
+    total_w = n * card_w + (n - 1) * gap
+    start_x = (W - total_w) // 2
+    card_y = 200
+    card_h = 420
+    hero_y = card_y + 100
+    label_y = hero_y + 48
+    trend_y = label_y + 50
+
+    card_svgs: list[str] = []
+    for i, m in enumerate(metrics):
+        cx = start_x + i * (card_w + gap)
+        value = _esc(str(m.get("value", "--")))
+        label = _esc(str(m.get("label", "")))
+        trend = _esc(str(m.get("trend", "")))
+        trend_up = m.get("trend_up", True)
+
+        # Determine font size for hero number (shorter values get larger fonts)
+        vlen = len(m.get("value", ""))
+        hero_size = "52" if vlen <= 5 else ("44" if vlen <= 8 else "36")
+
+        # Card background
+        card_svgs.append(
+            f'  <rect x="{cx}" y="{card_y}" width="{card_w}" height="{card_h}" '
+            f'fill="{p["light"]}" rx="10" />'
+        )
+
+        # Top accent bar with decreasing opacity
+        bar_opacity = round(1.0 - i * 0.25, 2)
+        card_svgs.append(
+            f'  <rect x="{cx}" y="{card_y}" width="{card_w}" height="4" '
+            f'fill="{p["bar"]}" opacity="{bar_opacity}" rx="2" />'
+        )
+
+        # Hero number
+        card_svgs.append(
+            f'  <text x="{cx + card_w // 2}" y="{hero_y}" font-family="sans-serif" '
+            f'font-size="{hero_size}" font-weight="bold" fill="{p["accent"]}" text-anchor="middle">'
+            f"{value}</text>"
+        )
+
+        # Label
+        card_svgs.append(
+            f'  <text x="{cx + card_w // 2}" y="{label_y}" font-family="sans-serif" '
+            f'font-size="16" fill="{p["muted"]}" text-anchor="middle">{label}</text>'
+        )
+
+        # Trend indicator (if provided)
+        if trend:
+            trend_color = "#27AE60" if trend_up else "#E74C3C"
+            arrow = "▲" if trend_up else "▼"
+            card_svgs.append(
+                f'  <text x="{cx + card_w // 2}" y="{trend_y}" font-family="sans-serif" '
+                f'font-size="18" font-weight="bold" fill="{trend_color}" text-anchor="middle">'
+                f"{arrow} {trend}</text>"
+            )
+
+    card_block = "\n".join(card_svgs)
+
+    return dedent(f"""\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
+  <rect x="0" y="0" width="{W}" height="{H}" fill="{p['bg']}" />
+  <rect x="80" y="80" width="{W - 160}" height="70" fill="{p['light']}" rx="4" />
+  <rect x="80" y="80" width="8" height="70" fill="{p['bar']}" />
+  <text x="110" y="124" font-family="sans-serif" font-size="28" font-weight="bold" fill="{p['text']}">
+    {esc_title}
+  </text>
+{card_block}
+  <text x="{W - 120}" y="{H - 40}" font-family="sans-serif" font-size="14" fill="{p['muted']}" text-anchor="end">
+    {slide_num} / {total}
+  </text>
+  <rect x="0" y="{H - 3}" width="{W}" height="3" fill="{p['bar']}" opacity="0.5" />
+</svg>""")
+
+
+# ---------------------------------------------------------------------------
+# Template: SWOT Matrix Slide (四象限分析)
+# ---------------------------------------------------------------------------
+
+SWOT_LEFT = 160
+SWOT_RIGHT = 1120
+SWOT_MID_X = 640
+SWOT_TOP = 180
+SWOT_BOTTOM = 620
+SWOT_MID_Y = 400
+SWOT_Q_W = 480
+SWOT_Q_H = 220
+
+# Quadrant tint colors (low-opacity fills — 60-30-10 proportions scaled to subtle tints)
+SWOT_TINTS = {
+    "top-left": "#27AE60",      # Strengths → green
+    "top-right": "#E74C3C",     # Weaknesses → red
+    "bottom-left": "#2196F3",   # Opportunities → blue
+    "bottom-right": "#FF9800",  # Threats → orange
+}
+
+
+def swot_matrix_slide(
+    slide_title: str,
+    quadrants: list[dict],
+    axis_labels: dict | None = None,
+    slide_num: int = 1,
+    total: int = 1,
+    style: str = "magazine",
+) -> str:
+    """Generate a 2×2 SWOT / quadrant analysis slide.
+
+    Four colored quadrants are arranged in a matrix with labeled axes crossing
+    at the center. Each quadrant contains a bold label and bullet points.
+    The quadrants list should have 4 items with positions:
+    "top-left", "top-right", "bottom-left", "bottom-right".
+    """
+    p = _pal(style)
+    esc_title = _esc(slide_title)
+
+    axis = axis_labels or {}
+    h_label = _esc(axis.get("horizontal", ""))
+    v_label = _esc(axis.get("vertical", ""))
+
+    quadrant_svgs: list[str] = []
+    for q in quadrants[:4]:
+        pos = q.get("position", "top-left")
+        label = _esc(q.get("label", pos))
+        bullets = q.get("bullets", [])
+        tint = SWOT_TINTS.get(pos, p.get("bar", "#6C63FF"))
+
+        # Determine quadrant origin
+        if pos == "top-left":
+            qx, qy = SWOT_LEFT, SWOT_TOP
+        elif pos == "top-right":
+            qx, qy = SWOT_MID_X, SWOT_TOP
+        elif pos == "bottom-left":
+            qx, qy = SWOT_LEFT, SWOT_MID_Y
+        else:  # bottom-right
+            qx, qy = SWOT_MID_X, SWOT_MID_Y
+
+        # Quadrant tint background
+        quadrant_svgs.append(
+            f'  <rect x="{qx + 1}" y="{qy + 1}" width="{SWOT_Q_W - 2}" height="{SWOT_Q_H - 2}" '
+            f'fill="{tint}" opacity="0.08" />'
+        )
+
+        # Quadrant label
+        label_x = qx + SWOT_Q_W // 2
+        label_y = qy + 36
+        quadrant_svgs.append(
+            f'  <text x="{label_x}" y="{label_y}" font-family="sans-serif" '
+            f'font-size="20" font-weight="bold" fill="{p["text"]}" text-anchor="middle">'
+            f"{label}</text>"
+        )
+
+        # Bullet points
+        bullet_start_y = label_y + 28
+        for j, bullet_text in enumerate(bullets[:4]):
+            esc_bullet = _esc(bullet_text)
+            by = bullet_start_y + j * 30
+            quadrant_svgs.append(
+                f'  <circle cx="{qx + 24}" cy="{by - 4}" r="3" fill="{p["bar"]}" opacity="0.6" />'
+            )
+            quadrant_svgs.append(
+                f'  <text x="{qx + 40}" y="{by}" font-family="sans-serif" '
+                f'font-size="14" fill="{p["text"]}">{esc_bullet}</text>'
+            )
+
+    quadrants_block = "\n".join(quadrant_svgs)
+
+    # Axis labels
+    axis_lines = ""
+    if h_label:
+        axis_lines += (
+            f'  <text x="{SWOT_RIGHT - 10}" y="{SWOT_MID_Y - 14}" font-family="sans-serif" '
+            f'font-size="13" fill="{p["muted"]}" text-anchor="end">{h_label}</text>\n'
+        )
+    if v_label:
+        # Vertical label rendered as rotated text (using writing-mode or transform)
+        # For simplicity, place at top of vertical axis
+        axis_lines += (
+            f'  <text x="{SWOT_LEFT + 14}" y="{SWOT_TOP + 24}" font-family="sans-serif" '
+            f'font-size="13" fill="{p["muted"]}">{v_label}</text>\n'
+        )
+
+    return dedent(f"""\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
+  <rect x="0" y="0" width="{W}" height="{H}" fill="{p['bg']}" />
+  <rect x="80" y="80" width="{W - 160}" height="70" fill="{p['light']}" rx="4" />
+  <rect x="80" y="80" width="8" height="70" fill="{p['bar']}" />
+  <text x="110" y="124" font-family="sans-serif" font-size="28" font-weight="bold" fill="{p['text']}">
+    {esc_title}
+  </text>
+  <!-- Quadrant matrix -->
+{quadrants_block}
+  <!-- Cross axis lines -->
+  <line x1="{SWOT_MID_X}" y1="{SWOT_TOP}" x2="{SWOT_MID_X}" y2="{SWOT_BOTTOM}"
+        stroke="{p['muted']}" stroke-width="1.5" opacity="0.4" />
+  <line x1="{SWOT_LEFT}" y1="{SWOT_MID_Y}" x2="{SWOT_RIGHT}" y2="{SWOT_MID_Y}"
+        stroke="{p['muted']}" stroke-width="1.5" opacity="0.4" />
+  <!-- Axis labels -->
+{axis_lines}  <text x="{W - 120}" y="{H - 40}" font-family="sans-serif" font-size="14" fill="{p['muted']}" text-anchor="end">
+    {slide_num} / {total}
+  </text>
+  <rect x="0" y="{H - 3}" width="{W}" height="3" fill="{p['bar']}" opacity="0.5" />
+</svg>""")
+
+
+# ---------------------------------------------------------------------------
 # Template dispatcher
 # ---------------------------------------------------------------------------
 
@@ -490,12 +941,16 @@ def render_slide(
 ) -> str:
     """Render a single slide SVG from a layout type and data dict.
 
-    Layout types:
+    Layout types (10 total):
       - cover:               Title slide, optional full-bleed bg + overlay
       - transition / divider: Section break, optional full-bleed bg + overlay
       - text_only / content:  Plain color bg, title + bullets, no image
       - split_text_image:     Text on one side, local inset image on the other
       - multi_column_cards:   Card grid with small image headers
+      - timeline:             Chronological milestones along a central axis
+      - comparison:           Two-column side-by-side with center VS badge
+      - metric_cards:         Large hero-number KPI cards with trend indicators
+      - swot_matrix:          2x2 quadrant analysis with colored tints
       - ending:               Conclusion slide, no image
     """
     tp = template_type
@@ -545,6 +1000,46 @@ def render_slide(
         return multi_column_cards_slide(
             slide_title=data.get("title", ""),
             cards=data.get("cards", []),
+            slide_num=slide_num,
+            total=total,
+            style=style,
+        )
+
+    # --- Structural / informational layouts (no image) ---
+    if tp == "timeline":
+        return timeline_slide(
+            slide_title=data.get("title", ""),
+            timeline_items=data.get("timeline_items", []),
+            slide_num=slide_num,
+            total=total,
+            style=style,
+        )
+
+    if tp == "comparison":
+        return comparison_slide(
+            slide_title=data.get("title", ""),
+            left=data.get("left", {"label": "A", "bullets": []}),
+            right=data.get("right", {"label": "B", "bullets": []}),
+            comparison_label=data.get("comparison_label", "VS"),
+            slide_num=slide_num,
+            total=total,
+            style=style,
+        )
+
+    if tp == "metric_cards":
+        return metric_cards_slide(
+            slide_title=data.get("title", ""),
+            metrics=data.get("metrics", []),
+            slide_num=slide_num,
+            total=total,
+            style=style,
+        )
+
+    if tp == "swot_matrix":
+        return swot_matrix_slide(
+            slide_title=data.get("title", ""),
+            quadrants=data.get("quadrants", []),
+            axis_labels=data.get("axis_labels"),
             slide_num=slide_num,
             total=total,
             style=style,

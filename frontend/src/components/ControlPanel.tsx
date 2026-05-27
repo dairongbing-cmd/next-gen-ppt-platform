@@ -39,9 +39,9 @@ const STYLES = [
 ];
 
 const IMAGE_MODES = [
-  { value: "ai_search", label: "AI 智能配图" },
-  { value: "stock_search", label: "高清图库搜索" },
-  { value: "none", label: "零配置兜底" },
+  { value: "ai_smart", label: "AI 审美精选", subtitle: "全管道多模态质检，配图精准有设计感（消耗 Token）" },
+  { value: "gallery_direct", label: "图库关键词直出", subtitle: "直接返回图库首选，速度极快，完全免费" },
+  { value: "no_image", label: "无图纯文本/几何", subtitle: "不加载网络图片，仅靠排版与色块传递信息" },
 ];
 
 const TONES = [
@@ -63,7 +63,7 @@ export default function ControlPanel({ onGenerate, isGenerating }: ControlPanelP
   const [prompt, setPrompt] = useState("");
   const [nSlides, setNSlides] = useState(6);
   const [style, setStyle] = useState("magazine");
-  const [imageMode, setImageMode] = useState("none");
+  const [imageMode, setImageMode] = useState("no_image");
   const [language, setLanguage] = useState("zh-CN");
   const [tone, setTone] = useState("professional");
 
@@ -183,14 +183,15 @@ export default function ControlPanel({ onGenerate, isGenerating }: ControlPanelP
             </div>
             <div>
               <label className="text-xs text-muted-foreground mb-1 block">配图模式</label>
-              <Select value={imageMode} onValueChange={(v) => setImageMode(v || "none")}>
+              <Select value={imageMode} onValueChange={(v) => setImageMode(v || "no_image")}>
                 <SelectTrigger className="h-9 text-sm">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {IMAGE_MODES.map((m) => (
                     <SelectItem key={m.value} value={m.value}>
-                      {m.label}
+                      <span className="font-medium">{m.label}</span>
+                      <span className="block text-xs text-muted-foreground">{m.subtitle}</span>
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -518,6 +518,9 @@ async def generate_slide_content(
         layout_type = _resolve_layout_type(slide_data)
         slide_title = slide_data.get("title", f"Slide {slide_num}")
 
+        # Defensive reset: purge any stale image keys from previous iterations
+        slide_data.pop("inline_image", None)
+
         # Inject global metadata into cover
         if layout_type == "cover":
             slide_data.setdefault("author", author)

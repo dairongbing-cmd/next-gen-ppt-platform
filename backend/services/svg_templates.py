@@ -42,7 +42,7 @@ PALETTES = {
         "text": "#FFFFFF",
         "muted": "#AAAACC",
         "bar": "#6C63FF",
-        "light": "rgba(255,255,255,0.08)",
+        "light": "#1a1a35",
     },
     "brutalist": {
         "bg": "#FFDD00",

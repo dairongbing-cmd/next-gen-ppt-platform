@@ -585,16 +585,15 @@ def apply_pptist_layout(
     Returns a ProcessedImage with both the processed PNG bytes and the
     ready-to-embed SVG data URI.
     """
-    # --- Step 1: Load and Cover-crop to 16:9 ---
-    if candidate.image_data:
-        img = Image.open(BytesIO(candidate.image_data)).convert("RGB")
-    else:
-        try:
-            resp = requests.get(candidate.download_url or candidate.thumbnail_url, timeout=15)
-            resp.raise_for_status()
-            img = Image.open(BytesIO(resp.content)).convert("RGB")
-        except Exception as exc:
-            raise RuntimeError(f"Failed to download image for processing: {exc}") from exc
+    # --- Step 1: Load full-resolution image and Cover-crop to 16:9 ---
+    # Always download full-resolution — cached image_data is a low-res thumbnail
+    try:
+        url = candidate.download_url or candidate.thumbnail_url
+        resp = requests.get(url, timeout=15)
+        resp.raise_for_status()
+        img = Image.open(BytesIO(resp.content)).convert("RGB")
+    except Exception as exc:
+        raise RuntimeError(f"Failed to download image for processing: {exc}") from exc
 
     orig_w, orig_h = img.size
     logger.info(f"Original image: {orig_w}x{orig_h}, applying Cover crop to {SLIDE_WIDTH}x{SLIDE_HEIGHT}")
@@ -655,16 +654,14 @@ def apply_inline_layout(
     """
     import base64
 
-    # Load image
-    if candidate.image_data:
-        img = Image.open(BytesIO(candidate.image_data)).convert("RGB")
-    else:
-        try:
-            resp = requests.get(candidate.download_url or candidate.thumbnail_url, timeout=15)
-            resp.raise_for_status()
-            img = Image.open(BytesIO(resp.content)).convert("RGB")
-        except Exception as exc:
-            raise RuntimeError(f"Failed to download image for inline processing: {exc}") from exc
+    # Always download full-resolution — cached image_data is a low-res thumbnail
+    try:
+        url = candidate.download_url or candidate.thumbnail_url
+        resp = requests.get(url, timeout=15)
+        resp.raise_for_status()
+        img = Image.open(BytesIO(resp.content)).convert("RGB")
+    except Exception as exc:
+        raise RuntimeError(f"Failed to download image for inline processing: {exc}") from exc
 
     orig_w, orig_h = img.size
     logger.info(

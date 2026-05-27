@@ -72,11 +72,45 @@ def _overlay(style: str) -> str:
     return STYLE_OVERLAYS.get(style, STYLE_OVERLAYS["magazine"])
 
 
-def _render_bg_image(background_image: str, overlay_color: str) -> str:
+def _resolve_palette(style: str, spec_lock: dict | None = None) -> dict:
+    """Merge spec_lock color_scheme into the style palette.
+
+    When spec_lock is provided, its 60-30-10 color scheme overrides the
+    style's default palette — this is the visual anchor that prevents
+    color drift across long presentations.
+    """
+    p = dict(_pal(style))  # Start with style defaults
+    if spec_lock:
+        cs = spec_lock.get("color_scheme", {})
+        if cs:
+            if cs.get("primary"):
+                p["accent"] = cs["primary"]
+            if cs.get("secondary"):
+                p["light"] = cs["secondary"]
+            if cs.get("accent"):
+                p["bar"] = cs["accent"]
+    return p
+
+
+def _resolve_font(spec_lock: dict | None = None) -> str:
+    """Return the font-family string based on spec_lock typography_trend."""
+    if not spec_lock:
+        return "sans-serif"
+    trend = spec_lock.get("typography_trend", "sans-serif")
+    font_map = {
+        "serif": "Georgia, 'Times New Roman', serif",
+        "mono": "'Courier New', 'Fira Code', monospace",
+        "mixed": "sans-serif",
+        "sans-serif": "sans-serif",
+    }
+    return font_map.get(trend, "sans-serif")
+
+
+def _render_bg_image(background_image: str, overlay_color: str, img_id: str = "img-bg") -> str:
     """Render a full-frame background image + optional overlay rect for SVG embedding."""
     lines = [
         f'  <image x="0" y="0" width="{W}" height="{H}" '
-        f'preserveAspectRatio="xMidYMid slice" href="{background_image}" />',
+        f'preserveAspectRatio="xMidYMid slice" href="{background_image}" id="{img_id}" />',
     ]
     if overlay_color:
         lines.append(f'  <rect x="0" y="0" width="{W}" height="{H}" fill="{overlay_color}" />')
@@ -118,6 +152,7 @@ def cover_slide(
     style: str = "magazine",
     background_image: str = "",
     overlay_color: str = "",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a cover/title slide SVG.
 
@@ -125,7 +160,7 @@ def cover_slide(
     image + semi-transparent overlay behind all content — the "full-bleed
     background" mode reserved for cover and transition slides only.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(title)
     esc_subtitle = _esc(subtitle)
     esc_author = _esc(author)
@@ -133,7 +168,7 @@ def cover_slide(
 
     bg_block = ""
     if background_image:
-        bg_block = _render_bg_image(background_image, overlay_color)
+        bg_block = _render_bg_image(background_image, overlay_color, img_id="slide-0-img-bg")
 
     # Large accent bar on the left
     return dedent(f"""\
@@ -171,18 +206,19 @@ def content_slide(
     style: str = "magazine",
     background_image: str = "",
     overlay_color: str = "",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a standard content slide with title bar and bullet points.
 
     When background_image is provided (base64 data URI), renders a full-frame
     image + semi-transparent overlay behind all slide content.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     bg_block = ""
     if background_image:
-        bg_block = _render_bg_image(background_image, overlay_color)
+        bg_block = _render_bg_image(background_image, overlay_color, img_id=f"slide-{slide_num}-img-bg")
 
     bullet_svgs: list[str] = []
     y = 220
@@ -233,18 +269,19 @@ def divider_slide(
     style: str = "magazine",
     background_image: str = "",
     overlay_color: str = "",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a section divider / transition slide with a large number.
 
     Supports full-bleed background image + overlay for transition slides.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(section_title)
 
     bg_block = ""
     if background_image:
         ov = overlay_color or _overlay(style)
-        bg_block = _render_bg_image(background_image, ov)
+        bg_block = _render_bg_image(background_image, ov, img_id=f"slide-divider-{section_num}-img-bg")
 
     return dedent(f"""\
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
@@ -272,9 +309,10 @@ def ending_slide(
     subtitle: str = "",
     contact: str = "",
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a closing / thank-you slide."""
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_main = _esc(main_text)
     esc_sub = _esc(subtitle)
     esc_contact = _esc(contact)
@@ -321,13 +359,14 @@ def split_text_image_slide(
     style: str = "magazine",
     inline_image: str = "",
     image_position: str = "right",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a split text-image slide with text on one side, image on the other.
 
     The image is placed in a bounded local region (NOT full-bleed) and is
     displayed at its original brightness — no semi-transparent overlay.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     # Determine image and text positions
@@ -346,7 +385,7 @@ def split_text_image_slide(
             f'height="{INLINE_IMAGE_H}" fill="{p["light"]}" rx="8" />\n'
             f'  <image x="{img_x}" y="{INLINE_IMAGE_Y}" width="{INLINE_IMAGE_W}" '
             f'height="{INLINE_IMAGE_H}" preserveAspectRatio="xMidYMid slice" '
-            f'href="{inline_image}" />'
+            f'href="{inline_image}" id="slide-{slide_num}-img-inline" />'
         )
 
     # Build bullet text block
@@ -404,13 +443,14 @@ def multi_column_cards_slide(
     slide_num: int = 1,
     total: int = 1,
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a multi-column card layout slide.
 
     Each card has an optional image header, a card title, and body text.
     Images are displayed cleanly — no overlay.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     n_cards = max(len(cards), 1)
@@ -435,7 +475,8 @@ def multi_column_cards_slide(
         if card_image:
             card_svgs.append(
                 f'  <image x="{cx}" y="200" width="{CARD_WIDTH}" height="{CARD_IMAGE_H}" '
-                f'preserveAspectRatio="xMidYMid slice" href="{card_image}" />'
+                f'preserveAspectRatio="xMidYMid slice" href="{card_image}" '
+                f'id="slide-{slide_num}-img-card-{i}" />'
             )
 
         # Card title
@@ -495,6 +536,7 @@ def timeline_slide(
     slide_num: int = 1,
     total: int = 1,
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a timeline / milestone slide with alternating items along a central axis.
 
@@ -502,7 +544,7 @@ def timeline_slide(
     Each item has a year badge, title, and short description, connected to the axis
     by a thin vertical line.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     n_items = max(len(timeline_items), 1)
@@ -621,13 +663,14 @@ def comparison_slide(
     slide_num: int = 1,
     total: int = 1,
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a side-by-side comparison slide with two columns and a center divider.
 
     Each column has a colored top bar, a label heading, and bullet points.
     A center badge with the comparison_label (e.g., "VS") separates the two sides.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     left_label = _esc(left.get("label", "A"))
@@ -703,13 +746,14 @@ def metric_cards_slide(
     slide_num: int = 1,
     total: int = 1,
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a KPI/metrics dashboard slide with large hero numbers.
 
     Each metric card features a giant number as the focal point, a descriptive label,
     and an optional trend indicator with green (up) or red (down) coloring.
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     n = min(max(len(metrics), 3), 4)  # 3-4 cards
@@ -826,6 +870,7 @@ def swot_matrix_slide(
     slide_num: int = 1,
     total: int = 1,
     style: str = "magazine",
+    spec_lock: dict | None = None,
 ) -> str:
     """Generate a 2×2 SWOT / quadrant analysis slide.
 
@@ -834,7 +879,7 @@ def swot_matrix_slide(
     The quadrants list should have 4 items with positions:
     "top-left", "top-right", "bottom-left", "bottom-right".
     """
-    p = _pal(style)
+    p = _resolve_palette(style, spec_lock)
     esc_title = _esc(slide_title)
 
     axis = axis_labels or {}
@@ -927,8 +972,117 @@ def swot_matrix_slide(
 
 
 # ---------------------------------------------------------------------------
-# Template dispatcher
+# Template: Free Layout Slide (自由轨动态排版)
 # ---------------------------------------------------------------------------
+
+
+def free_layout_slide(
+    data: dict,
+    style: str = "magazine",
+    slide_num: int = 1,
+    total: int = 1,
+    spec_lock: dict | None = None,
+) -> str:
+    """Generate a dynamically-laid-out slide from weight ratios and region specs.
+
+    This is the free-track template — instead of a fixed layout, the LLM
+    provides content regions with weight ratios, and the geometry engine
+    calculates exact pixel positions.
+
+    Expected data keys:
+      - title: Slide title (rendered in a top bar)
+      - direction: Layout direction (horizontal, vertical, sidebar_left, etc.)
+      - weights: Optional list of weight ratios (e.g. [0.4, 0.6])
+      - regions: List of region dicts, each with:
+          - role: "title", "body", "image", "decoration"
+          - content: For text regions — {"title": "...", "bullets": [...]}
+          - image_keyword: For image regions (image data passed via inline_image keys)
+          - inline_image: Base64 data URI for image regions
+    """
+    from services.layout_engine import calculate_layout, render_region_rect, render_region_text, render_region_image
+
+    p = _resolve_palette(style, spec_lock)
+    font = _resolve_font(spec_lock)
+    esc_title = _esc(data.get("title", ""))
+
+    direction = data.get("direction", "horizontal")
+    weights = data.get("weights")
+    regions_spec = data.get("regions", [])
+
+    # Calculate geometry
+    layout_regions = calculate_layout(
+        direction=direction,
+        weights=weights,
+    )
+
+    # Render each region
+    region_svgs: list[str] = []
+    for i, region in enumerate(layout_regions):
+        # Get corresponding spec if available
+        spec = regions_spec[i] if i < len(regions_spec) else {}
+        role = spec.get("role", region.role)
+
+        if role == "image":
+            inline_img = spec.get("inline_image", "")
+            if inline_img:
+                region_svgs.append(
+                    render_region_image(region, inline_img, img_id=f"slide-{slide_num}-img-region-{i}")
+                )
+            else:
+                # Placeholder rect
+                region_svgs.append(render_region_rect(region, fill=p["light"], rx=8))
+                region_svgs.append(
+                    render_region_text(region, "[Image]", font_size=16, fill=p["muted"],
+                                       font_family=font, text_anchor="middle")
+                )
+
+        elif role in ("title", "body", "primary", "secondary"):
+            content = spec.get("content", {})
+            region_title = _esc(content.get("title", "") if isinstance(content, dict) else "")
+            bullets = content.get("bullets", []) if isinstance(content, dict) else []
+
+            # Region background
+            region_svgs.append(render_region_rect(region, fill=p.get("light", "#f5f5f5"), rx=6))
+
+            # Region title
+            if region_title:
+                region_svgs.append(
+                    render_region_text(region, region_title, font_size=22, fill=p["text"],
+                                       font_family=font, dy=-20)
+                )
+
+            # Bullet points
+            if bullets:
+                bullet_y_offset = 10 if region_title else -10
+                for j, bullet in enumerate(bullets[:5]):
+                    esc_bullet = _esc(bullet)
+                    region_svgs.append(
+                        render_region_text(region, f"• {esc_bullet}", font_size=16,
+                                           fill=p["muted"], font_family=font,
+                                           dy=bullet_y_offset + j * 28)
+                    )
+
+        elif role == "decoration":
+            region_svgs.append(render_region_rect(region, fill=p.get("bar", "#6C63FF"), rx=4))
+
+    regions_block = "\n".join(region_svgs)
+
+    return dedent(f"""\
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}">
+  <rect x="0" y="0" width="{W}" height="{H}" fill="{p['bg']}" />
+  <!-- Title bar -->
+  <rect x="80" y="40" width="{W - 160}" height="56" fill="{p['light']}" rx="4" />
+  <rect x="80" y="40" width="6" height="56" fill="{p['bar']}" />
+  <text x="106" y="76" font-family="{font}" font-size="22" font-weight="bold" fill="{p['text']}">
+    {esc_title}
+  </text>
+  <!-- Dynamic regions -->
+{regions_block}
+  <text x="{W - 120}" y="{H - 40}" font-family="{font}" font-size="14" fill="{p['muted']}" text-anchor="end">
+    {slide_num} / {total}
+  </text>
+  <rect x="0" y="{H - 3}" width="{W}" height="3" fill="{p['bar']}" opacity="0.5" />
+</svg>""")
 
 def render_slide(
     template_type: str,
@@ -938,10 +1092,11 @@ def render_slide(
     total: int = 1,
     background_image: str = "",
     overlay_color: str = "",
+    spec_lock: dict | None = None,
 ) -> str:
     """Render a single slide SVG from a layout type and data dict.
 
-    Layout types (10 total):
+    Layout types (11 total):
       - cover:               Title slide, optional full-bleed bg + overlay
       - transition / divider: Section break, optional full-bleed bg + overlay
       - text_only / content:  Plain color bg, title + bullets, no image
@@ -951,7 +1106,11 @@ def render_slide(
       - comparison:           Two-column side-by-side with center VS badge
       - metric_cards:         Large hero-number KPI cards with trend indicators
       - swot_matrix:          2x2 quadrant analysis with colored tints
+      - free_layout:          Dynamic layout from weight ratios (free track)
       - ending:               Conclusion slide, no image
+
+    When spec_lock (DesignSpec from Phase 1) is provided, its color_scheme
+    and typography_trend override the style defaults for all templates.
     """
     tp = template_type
 
@@ -965,6 +1124,7 @@ def render_slide(
             style=style,
             background_image=background_image,
             overlay_color=overlay_color,
+            spec_lock=spec_lock,
         )
 
     if tp in ("transition", "divider"):
@@ -974,6 +1134,7 @@ def render_slide(
             style=style,
             background_image=background_image,
             overlay_color=overlay_color,
+            spec_lock=spec_lock,
         )
 
     if tp == "ending":
@@ -982,6 +1143,7 @@ def render_slide(
             subtitle=data.get("subtitle", ""),
             contact=data.get("contact", ""),
             style=style,
+            spec_lock=spec_lock,
         )
 
     # --- Inline-image layouts (NO overlay, local placement) ---
@@ -994,6 +1156,7 @@ def render_slide(
             style=style,
             inline_image=data.get("inline_image", ""),
             image_position=data.get("image_position", "right"),
+            spec_lock=spec_lock,
         )
 
     if tp == "multi_column_cards":
@@ -1003,6 +1166,7 @@ def render_slide(
             slide_num=slide_num,
             total=total,
             style=style,
+            spec_lock=spec_lock,
         )
 
     # --- Structural / informational layouts (no image) ---
@@ -1013,6 +1177,7 @@ def render_slide(
             slide_num=slide_num,
             total=total,
             style=style,
+            spec_lock=spec_lock,
         )
 
     if tp == "comparison":
@@ -1024,6 +1189,7 @@ def render_slide(
             slide_num=slide_num,
             total=total,
             style=style,
+            spec_lock=spec_lock,
         )
 
     if tp == "metric_cards":
@@ -1033,6 +1199,7 @@ def render_slide(
             slide_num=slide_num,
             total=total,
             style=style,
+            spec_lock=spec_lock,
         )
 
     if tp == "swot_matrix":
@@ -1043,14 +1210,25 @@ def render_slide(
             slide_num=slide_num,
             total=total,
             style=style,
+            spec_lock=spec_lock,
+        )
+
+    # --- Free-track dynamic layout ---
+    if tp == "free_layout":
+        return free_layout_slide(
+            data=data,
+            style=style,
+            slide_num=slide_num,
+            total=total,
+            spec_lock=spec_lock,
         )
 
     # --- Plain text layouts (no image) ---
-    # text_only, content, or any unknown type → standard bullet slide
     return content_slide(
         slide_title=data.get("title", template_type),
         bullets=data.get("bullets", [str(data)]),
         slide_num=slide_num,
         total=total,
         style=style,
+        spec_lock=spec_lock,
     )

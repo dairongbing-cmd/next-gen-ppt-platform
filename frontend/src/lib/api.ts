@@ -114,6 +114,179 @@ export function testPixabayConnection(apiKey: string): Promise<ConnectionTestRes
   });
 }
 
+// ---------------------------------------------------------------------------
+// V2 Session API (state machine driven HITL pipeline)
+// ---------------------------------------------------------------------------
+
+export interface DesignSpecData {
+  canvas_ratio: string;
+  page_count: number;
+  target_audience: string;
+  visual_style: string;
+  color_scheme: { primary: string; secondary: string; accent: string };
+  icon_library: string;
+  typography_trend: string;
+  image_behavior: string;
+}
+
+export interface OutlineItem {
+  title: string;
+  bullets: string[];
+  layout_type: string;
+  image_keyword: string;
+}
+
+export interface SessionCreateResponse {
+  session_id: string;
+  phase: string;
+  outline: OutlineItem[];
+  design_spec: DesignSpecData;
+  source_summary: string;
+}
+
+export interface SessionStatusResponse {
+  session_id: string;
+  phase: string;
+  outline: OutlineItem[] | null;
+  design_spec: DesignSpecData | null;
+  rendered_pages: number;
+  total_pages: number;
+  image_pipeline_state: Record<string, string>;
+}
+
+export async function sessionCreate(params: {
+  prompt: string;
+  n_slides: number;
+  language?: string;
+  tone?: string;
+  content_provider?: string;
+  content_api_key?: string;
+  content_model?: string;
+  image_mode?: string;
+  pexels_api_key?: string;
+  pixabay_api_key?: string;
+  vision_provider?: string;
+  vision_api_key?: string;
+}): Promise<SessionCreateResponse> {
+  const res = await fetch(`${API_BASE}/api/v1/presentations/session/create`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Session creation failed");
+  }
+  return res.json();
+}
+
+export async function sessionConfirm(
+  sessionId: string,
+  outline: OutlineItem[],
+  designSpec: DesignSpecData
+): Promise<{ session_id: string; phase: string; total_slides: number; message: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/presentations/session/${sessionId}/confirm`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        session_id: sessionId,
+        outline: { slides: outline },
+        design_spec: designSpec,
+      }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Confirmation failed");
+  }
+  return res.json();
+}
+
+export async function sessionReject(
+  sessionId: string,
+  feedback: string
+): Promise<{ session_id: string; phase: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/presentations/session/${sessionId}/reject`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ feedback }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Rejection failed");
+  }
+  return res.json();
+}
+
+export function sessionStreamUrl(sessionId: string): string {
+  return `${API_BASE}/api/v1/presentations/session/${sessionId}/stream`;
+}
+
+export async function sessionStatus(
+  sessionId: string
+): Promise<SessionStatusResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/presentations/session/${sessionId}/status`
+  );
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Status fetch failed");
+  }
+  return res.json();
+}
+
+export async function sessionDelete(
+  sessionId: string
+): Promise<{ session_id: string; phase: string }> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/presentations/session/${sessionId}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Delete failed");
+  }
+  return res.json();
+}
+
+export interface ReplaceImageResponse {
+  session_id: string;
+  page_index: number;
+  replaced: boolean;
+  updated_svg: string;
+  new_page_hash: string;
+}
+
+export async function replaceImage(
+  sessionId: string,
+  pageIndex: number,
+  imageUrl: string,
+  imageId?: string
+): Promise<ReplaceImageResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/v1/presentations/session/${sessionId}/slides/replace-image`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        page_index: pageIndex,
+        image_url: imageUrl,
+        ...(imageId ? { image_id: imageId } : {}),
+      }),
+    }
+  );
+  if (!res.ok) {
+    const err = await res.json();
+    throw new Error(err.detail || "Image replacement failed");
+  }
+  return res.json();
+}
+
 // API key source URLs
 export const API_KEY_URLS: Record<string, string> = {
   deepseek: "https://platform.deepseek.com/api_keys",

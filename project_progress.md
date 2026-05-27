@@ -57,20 +57,64 @@
 - [ ] 编写 docker-compose.yml
 - [ ] 验证全新环境一键部署
 
+### 阶段六：REFACTOR_SPEC_V2 架构升级（状态机驱动的多阶段 HITL 管线）
+- [x] **Task 1：后端多阶段状态机设计**
+  - [x] 数据模型层：SessionPhase 枚举、DesignSpec（8 项设计参数）、PresentationSession、CreateSessionRequest、OutlineConfirmRequest、SlideImageReplaceRequest
+  - [x] SSE 事件线扩展：6 种新事件类型（outline_ready、awaiting_confirmation、slide_page_complete、image_pool_fetched、clip_scored、vision_finalist）
+  - [x] 核心状态机引擎（state_machine.py）：内存会话存储、阶段转换守卫、asyncio.Event HITL 挂起/唤醒
+  - [x] Phase 0 文档解析器（document_parser.py）：文本直通 + PDF/DOCX/URL 解析器存根
+  - [x] Phase 1 策略 Agent（strategist.py）：大纲 JSON + 60-30-10 配色智能推荐 + 8 项设计参数
+  - [x] API 路由扩展：7 条新 V2 端点（session/create、confirm、reject、stream、status、delete、replace-image）
+  - [x] content_generator.py 新增 render_slides_batch()：spec_lock 上下文锁定 + 逐页 SSE 渲染
+- [x] **Task 2：排版与设计系统融合 (Dual-Track Layout)**
+  - [x] 新建 layout_engine.py：几何排版计算器，支持 8 种布局方向（horizontal/vertical/sidebar_left/sidebar_right/golden_ratio/centered/grid_2x2/top_title_body），权重比例→像素坐标自动推导
+  - [x] 升级 svg_templates.py：全部 10 个模板函数 + render_slide() 接受 spec_lock 参数；_resolve_palette() 实现 60-30-10 配色覆盖；_resolve_font() 实现 typography_trend 字体切换
+  - [x] 新增 free_layout_slide() 模板：调用 layout_engine 动态计算区域坐标，渲染 Region 矩形/文本/图片
+  - [x] 新增 _fetch_free_layout_images()：自由轨图片区域逐 region 配图
+  - [x] 升级 strategist.py 系统提示词：新增 free_layout 类型 + 路由规则
+  - [x] content_generator.py：_FREE_LAYOUT 分发类 + spec_lock 全线透传至 render_slide()
+- [x] **Task 3：多模态图片管线升级（流式透出与手动平替）**
+  - [x] PresentationSession 新增 image_pools（页→10原始候选）、image_pipeline_state（管线阶段追踪）、page_hashes（增量热更新哈希）
+  - [x] SVG 图像节点 ID 锚定：全部 <image> 标签带确定性 ID（slide-{n}-img-bg/inline/card-{i}/region-{i}），layout_engine 同步更新
+  - [x] 新增 _run_image_pipeline_streaming()：10→3→1 异步生成器，每阶段广播 SSE 事件（image_pool_fetched → clip_scored → vision_finalist）
+  - [x] render_slides_batch() 接入流式管线：full_bleed/inline 布局使用流式版本，自动缓存到 session.image_pools
+  - [x] PATCH /session/{id}/slides/replace-image 完整实现：下载新图→转 base64→正则精准替换 href→更新 page_hash→返回完整 SVG
+  - [x] state_machine 新增 set_pipeline_state()、set_page_hash()、get_page_hash()
+- [x] **Task 4：前端 UI/UX 重构 (Next.js + SSE)**
+- [ ] **Task 5：SVG 编译工程质量门 (SVGQualityChecker)**
+- [ ] **Task 6：增量与性能隐线优化**
+
 ---
 
 ## Current Focus
 
-**当前阶段**：阶段五 — 模板库丰富化 → 准备 Docker 化部署
+**当前阶段**：阶段六 — REFACTOR_SPEC_V2 架构升级（状态机驱动的多阶段 HITL 管线）
 
-**最近完成**：Template Enrichment — 深度参考 ppt-master 原生设计资产，新增 4 种高级排版
-- 新增 layout_type：timeline（时间线）、comparison（两栏对比）、metric_cards（大数字指标卡）、swot_matrix（四象限分析）
-- 从 ppt-master 提取核心设计规范：60-30-10 色彩法则、克制几何装饰（opacity 0.02-0.15）、比例驱动排版、11 种布局模式库
-- LLM System Prompt 升级至 10 种布局 + 智能路由规则（关键词信号 → 布局映射）
-- 紧急 Bug 修复：状态污染（slide_data 脏键清除）+ rgba 蒙层（glassmorphism light 纯色化）+ 全分辨率下载
-- 当前布局总数：10（cover / transition / text_only / split_text_image / multi_column_cards / timeline / comparison / metric_cards / swot_matrix / ending）
+**最近完成**：Task 1 后端多阶段状态机设计（2026-05-27）
+- 新建 4 个模块：state_machine.py（核心状态机引擎）、document_parser.py（Phase 0 输入归一化）、strategist.py（Phase 1 策略 Agent）
+- 修改 3 个模块：presentation.py（+6 个状态机模型）、sse.py（+6 种 V2 事件类型）、presentations.py（+7 条 V2 路由）
+- 新增 render_slides_batch()：spec_lock 上下文锁定机制，Phase 2 逐页 SSE 渲染执行器
+- 状态机五阶段流转：Phase 0（输入归一化）→ Phase 1（策略生成）→ HITL 拦截 → Phase 2（逐页流式）→ Phase 3（编译交付）
+- 7 条新 V2 API：session/create、confirm、reject、stream、status、delete、slides/replace-image
+- 18 条路由总量（11 条 legacy + 7 条 V2），全部导入验证通过
 
-**当前任务**：Docker 化部署，docker-compose up 一键启动全栈
+**最近完成**：Task 3 多模态图片管线升级（2026-05-27）
+- PresentationSession 扩展 3 个新字段：image_pools、image_pipeline_state、page_hashes
+- 全部 SVG <image> 标签锚定确定性 ID（slide-{n}-img-bg/inline/card-{i}/region-{i}）
+- 新增 _run_image_pipeline_streaming() 异步生成器：10→3→1 每阶段广播 SSE 事件
+- PATCH replace-image 路由：正则级精准 href 替换 + base64 转码 + 哈希热更新
+- state_machine 新增 set_pipeline_state()、set_page_hash()、get_page_hash()
+
+**当前任务**：Task 5 — SVG 编译工程质量门 (SVGQualityChecker)
+
+**最近完成**：Task 4 前端 UI/UX 重构（2026-05-27）
+- 新增 5 个 V2 API 函数到 api.ts：sessionCreate、sessionConfirm、sessionReject、sessionStatus、sessionDelete、replaceImage
+- 全面升级 useSSE.ts：新增 6 种 V2 事件类型（outline_ready、awaiting_confirmation、slide_page_complete、image_pool_fetched、clip_scored、vision_finalist）、多阶段向导状态（WizardStep）、V2 session connect 方法
+- 重构 ControlPanel.tsx：4 步向导 UI（Step 1 输入 → Step 2 大纲确认 + 60-30-10 配色预览 → Step 3 流式进度 + 日志尾 → Step 4 完成 + 下载）
+- 新建 ImageOverrideModal.tsx：5 列网格候选图复盘面板，CLIP 分数标识、当前胜出/TOP3 绿框高亮，一键触发 PATCH replace-image
+- 升级 PreviewCanvas.tsx：支持 V2 幻灯片数据合并渲染，SVG <image> 元素点击检测与事件委托
+- 重写 page.tsx：V2 完整流程编排（sessionCreate → outline review → confirm → SSE stream → image override），React.memo + page_hash 增量热更新
+- npm run build 编译 + TypeScript 类型检查全部通过
 
 **技术全景文档**：详见 [PROJECT_SUMMARY.md](./PROJECT_SUMMARY.md) — 含架构图、双模型配图流程图、核心 Bug 修复记录、待完成优化项
 

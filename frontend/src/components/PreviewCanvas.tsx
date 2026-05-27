@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { Button } from "@/components/ui/button";
-import type { SSESlideChunk } from "@/hooks/useSSE";
+import type { SSESlideChunk, V2SlideData } from "@/hooks/useSSE";
 
 interface PreviewCanvasProps {
   slides: SSESlideChunk[];
@@ -13,6 +13,9 @@ interface PreviewCanvasProps {
   error: string | null;
   downloadFilename: string | null;
   downloadUrl: string | null;
+  // V2
+  v2Slides?: V2SlideData[];
+  onImageClick?: (pageIndex: number, imageId: string) => void;
 }
 
 export default function PreviewCanvas({
@@ -24,27 +27,59 @@ export default function PreviewCanvas({
   error,
   downloadFilename,
   downloadUrl,
+  v2Slides,
+  onImageClick,
 }: PreviewCanvasProps) {
   const svgContainerRef = useRef<HTMLDivElement>(null);
   const [viewSlideIdx, setViewSlideIdx] = useState(0);
   const [showLogs, setShowLogs] = useState(false);
 
-  // Auto-follow during generation, then allow manual navigation
+  // Merge V1 + V2 slides for display
+  const allSlides = v2Slides && v2Slides.length > 0
+    ? v2Slides.map((s, i) => ({
+        type: "slide_chunk" as const,
+        slide_index: s.pageIndex,
+        total_slides: s.totalPages,
+        svg_content: s.svgContent,
+        slide_title: s.title,
+        _v2: true,
+        _layoutType: s.layoutType,
+        _imageStatus: s.imageStatus,
+      }))
+    : slides;
+
+  // Auto-follow during generation
   useEffect(() => {
     if (isGenerating) {
       setViewSlideIdx(currentSlideIdx);
     }
   }, [currentSlideIdx, isGenerating]);
 
-  const currentSlide = slides[viewSlideIdx];
+  const currentSlide = allSlides[viewSlideIdx];
 
   const handlePrevSlide = () => {
     if (viewSlideIdx > 0) setViewSlideIdx(viewSlideIdx - 1);
   };
 
   const handleNextSlide = () => {
-    if (viewSlideIdx < slides.length - 1) setViewSlideIdx(viewSlideIdx + 1);
+    if (viewSlideIdx < allSlides.length - 1) setViewSlideIdx(viewSlideIdx + 1);
   };
+
+  // Detect clicks on <image> elements inside SVG
+  const handleSvgClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (!onImageClick) return;
+      const target = e.target as HTMLElement;
+      if (target.tagName === "image" || target.tagName === "IMG") {
+        const imageId = target.getAttribute("id") || "";
+        if (imageId) {
+          e.stopPropagation();
+          onImageClick(viewSlideIdx, imageId);
+        }
+      }
+    },
+    [onImageClick, viewSlideIdx]
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -52,11 +87,11 @@ export default function PreviewCanvas({
       <div className="flex items-center justify-between px-4 py-2 border-b border-border bg-card/50 shrink-0">
         <div className="flex items-center gap-3">
           <span className="text-sm font-medium">
-            {slides.length > 0
-              ? `幻灯片 ${viewSlideIdx + 1} / ${slides.length}`
+            {allSlides.length > 0
+              ? `幻灯片 ${viewSlideIdx + 1} / ${allSlides.length}`
               : "预览画布"}
           </span>
-          {slides.length > 0 && (
+          {allSlides.length > 0 && (
             <div className="flex items-center gap-1">
               <Button
                 variant="outline"
@@ -70,11 +105,19 @@ export default function PreviewCanvas({
                 variant="outline"
                 size="sm"
                 onClick={handleNextSlide}
-                disabled={viewSlideIdx >= slides.length - 1}
+                disabled={viewSlideIdx >= allSlides.length - 1}
               >
                 →
               </Button>
             </div>
+          )}
+          {v2Slides && v2Slides.length > 0 && (
+            <span className="text-xs text-muted-foreground">
+              {v2Slides[viewSlideIdx]?.layoutType || ""}
+            </span>
+          )}
+          {v2Slides && v2Slides.length > 0 && onImageClick && (
+            <span className="text-xs text-muted-foreground/60">点击插图可复盘/替换</span>
           )}
         </div>
         <div className="flex items-center gap-2">
@@ -113,6 +156,7 @@ export default function PreviewCanvas({
             <div
               ref={svgContainerRef}
               className="w-full h-full flex items-center justify-center p-4"
+              onClick={handleSvgClick}
             >
               <div
                 className="relative bg-white shadow-2xl rounded-sm overflow-hidden"
@@ -185,10 +229,10 @@ export default function PreviewCanvas({
               <span className="h-1.5 w-1.5 bg-green-400 rounded-full animate-pulse" />
               {statusText || "生成中..."}
             </span>
-          ) : slides.length > 0 ? (
+          ) : allSlides.length > 0 ? (
             <span className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 bg-green-400 rounded-full" />
-              已完成 — {slides.length} 页幻灯片
+              已完成 — {allSlides.length} 页幻灯片
             </span>
           ) : (
             "就绪"

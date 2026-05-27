@@ -30,6 +30,7 @@ from services.image_processor import (
     apply_pptist_layout,
     apply_inline_layout,
 )
+from services.state_machine import cache_image_candidates, set_pipeline_state
 from utils.path_helpers import get_projects_dir
 
 logger = logging.getLogger("ppt-platform.content_generator")
@@ -320,6 +321,9 @@ _CARD_IMAGE_LAYOUTS = {"multi_column_cards"}
 # Layouts that never get images (structural & informational layouts)
 _NO_IMAGE_LAYOUTS = {"text_only", "ending", "timeline", "comparison", "metric_cards", "swot_matrix"}
 
+# Free-track dynamic layout (images fetched per-region)
+_FREE_LAYOUT = {"free_layout"}
+
 
 def _resolve_layout_type(slide_data: dict) -> str:
     """Resolve the effective layout_type from slide data.
@@ -367,6 +371,144 @@ def _style_theme_color(style: str) -> str:
 # ---------------------------------------------------------------------------
 # Image pipeline dispatch helpers (layout-aware)
 # ---------------------------------------------------------------------------
+
+
+async def _run_image_pipeline_streaming(
+    slide_data: dict,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+    image_mode: str = "ai_smart",
+    session_id: str = "",
+    page_index: int = 0,
+) -> AsyncGenerator[str, None]:
+    """Run the 10→3→1 image pipeline, yielding SSE events at each stage (Task 3).
+
+    Stages and their SSE events:
+      1. Search Pexels+Pixabay → yields image_pool_fetched (10 candidates)
+      2. CLIP-ViT-B-32 scoring → yields clip_scored (top 3)
+      3. Vision LLM selection → yields vision_finalist (winner)
+
+    Writes the final winner into slide_data["_pipeline_winner"] so callers
+    can apply layout-specific processing afterwards.
+    Also caches candidates in session.image_pools when session_id is provided.
+    """
+    from models.sse import SSEImagePoolFetched, SSEClipScored, SSEVisionFinalist
+
+    keyword = _image_keyword_for_slide(slide_data)
+
+    # Stage 1: Search
+    yield SSELogChunk(message=f"  Searching images for: '{keyword}'...").to_string()
+    try:
+        candidates = await search_images(keyword, pexels_api_key, pixabay_api_key)
+    except Exception as exc:
+        yield SSELogChunk(message=f"  Search failed: {exc}", level="warn").to_string()
+        slide_data["_pipeline_winner"] = None
+        return
+
+    if not candidates:
+        yield SSELogChunk(message=f"  No images found for '{keyword}'").to_string()
+        slide_data["_pipeline_winner"] = None
+        return
+
+    # Cache raw candidates in session
+    if session_id:
+        cache_image_candidates(session_id, page_index, candidates)
+
+    # Emit image_pool_fetched event
+    candidate_dicts = []
+    for c in candidates:
+        candidate_dicts.append({
+            "url": getattr(c, "download_url", ""),
+            "thumb_url": getattr(c, "thumb_url", ""),
+            "provider": getattr(c, "provider", ""),
+            "width": getattr(c, "width", 0),
+            "height": getattr(c, "height", 0),
+            "title": getattr(c, "title", "")[:120],
+        })
+    yield SSEImagePoolFetched(
+        session_id=session_id,
+        page_index=page_index,
+        candidates=candidate_dicts,
+        total_found=len(candidates),
+    ).to_string()
+
+    # --- gallery_direct: fast path, skip AI ---
+    if image_mode == "gallery_direct":
+        winner = candidates[0]
+        slide_data["_pipeline_winner"] = winner
+        yield SSELogChunk(
+            message=f"  Gallery direct: {winner.provider} {winner.width}x{winner.height} | {getattr(winner, 'title', '')[:80]}"
+        ).to_string()
+        return
+
+    # --- ai_smart: full 10→3→1 pipeline ---
+    # Stage 2: CLIP scoring
+    if session_id:
+        set_pipeline_state(session_id, page_index, "clip_scoring")
+    yield SSELogChunk(message=f"  CLIP scoring {len(candidates)} candidates...").to_string()
+
+    try:
+        top3 = await score_images_with_clip(keyword, candidates)
+    except Exception as exc:
+        yield SSELogChunk(message=f"  CLIP scoring failed: {exc}", level="warn").to_string()
+        slide_data["_pipeline_winner"] = None
+        return
+
+    # Emit clip_scored event
+    top3_dicts = []
+    for c in top3:
+        top3_dicts.append({
+            "url": getattr(c, "download_url", ""),
+            "thumb_url": getattr(c, "thumb_url", ""),
+            "clip_score": getattr(c, "clip_score", 0.0),
+            "provider": getattr(c, "provider", ""),
+            "title": getattr(c, "title", "")[:120],
+        })
+    yield SSEClipScored(
+        session_id=session_id,
+        page_index=page_index,
+        top3=top3_dicts,
+    ).to_string()
+
+    # Stage 3: Vision LLM selection
+    if session_id:
+        set_pipeline_state(session_id, page_index, "vision_selecting")
+    yield SSELogChunk(message=f"  Vision LLM selecting from top 3...").to_string()
+
+    try:
+        winner = await vision_select(keyword, top3, vision_provider, vision_api_key)
+    except Exception as exc:
+        logger.warning(f"Vision selection failed: {exc}")
+        # Fall back to top CLIP result
+        winner = top3[0]
+        yield SSELogChunk(message=f"  Vision failed, using top CLIP: {getattr(winner, 'title', '')[:80]}").to_string()
+    else:
+        # Emit vision_finalist event
+        runner_up_urls = [
+            getattr(c, "download_url", "") for c in top3 if c is not winner
+        ]
+        yield SSEVisionFinalist(
+            session_id=session_id,
+            page_index=page_index,
+            winner={
+                "url": getattr(winner, "download_url", ""),
+                "clip_score": getattr(winner, "clip_score", 0.0),
+                "provider": getattr(winner, "provider", ""),
+                "title": getattr(winner, "title", "")[:120],
+                "vision_reasoning": getattr(winner, "vision_reasoning", ""),
+            },
+            runner_up_urls=runner_up_urls,
+        ).to_string()
+        yield SSELogChunk(
+            message=f"  Image selected: {winner.provider} | CLIP={getattr(winner, 'clip_score', 0):.4f}"
+        ).to_string()
+
+    if session_id:
+        set_pipeline_state(session_id, page_index, "done")
+
+    slide_data["_pipeline_winner"] = winner
 
 
 async def _run_image_pipeline_for_slide(
@@ -517,6 +659,52 @@ async def _fetch_card_images(
     return all_logs
 
 
+async def _fetch_free_layout_images(
+    slide_data: dict,
+    slide_num: int,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+    image_mode: str = "ai_smart",
+) -> list[str]:
+    """Fetch images for each image-typed region in a free_layout slide."""
+    all_logs: list[str] = []
+    regions = slide_data.get("regions", [])
+    if not regions:
+        return all_logs
+
+    for i, region in enumerate(regions):
+        if region.get("role") != "image":
+            continue
+        keyword = region.get("image_keyword", "")
+        if not keyword:
+            continue
+
+        all_logs.append(f"  Free region {i + 1}: searching '{keyword}'...")
+        try:
+            candidates = await search_images(keyword, pexels_api_key, pixabay_api_key)
+            if not candidates:
+                all_logs.append(f"  Free region {i + 1}: no images found")
+                continue
+
+            if image_mode == "gallery_direct":
+                winner = candidates[0]
+                all_logs.append(f"  Free region {i + 1}: {winner.provider} direct | {winner.title[:60]}")
+            else:
+                top3 = await score_images_with_clip(keyword, candidates)
+                winner = await vision_select(keyword, top3, vision_provider, vision_api_key)
+                all_logs.append(f"  Free region {i + 1}: {winner.provider} | CLIP={winner.clip_score:.4f}")
+
+            data_uri = await asyncio.to_thread(apply_inline_layout, winner, INLINE_IMAGE_W, INLINE_IMAGE_H)
+            region["inline_image"] = data_uri
+        except Exception as exc:
+            logger.warning(f"Free region {i + 1} image failed: {exc}")
+            all_logs.append(f"  Free region {i + 1} image skipped: {exc}")
+
+    return all_logs
+
+
 # ---------------------------------------------------------------------------
 # Main content generation orchestrator
 # ---------------------------------------------------------------------------
@@ -622,6 +810,12 @@ async def generate_slide_content(
                     pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
                 )
 
+            elif layout_type in _FREE_LAYOUT:
+                image_logs = await _fetch_free_layout_images(
+                    slide_data, slide_num,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
+                )
+
         # Yield accumulated image pipeline logs
         for msg in image_logs:
             yield SSELogChunk(message=msg).to_string()
@@ -653,6 +847,188 @@ async def generate_slide_content(
 
     if _result is not None:
         _result.append(project_dir)
+
+
+# ---------------------------------------------------------------------------
+# V2: Page-by-page batch renderer (state machine Phase 2 executor)
+# ---------------------------------------------------------------------------
+
+
+async def render_slides_batch(
+    outline: dict,
+    *,
+    style: str,
+    language: str,
+    image_mode: str,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+    project_dir: Path,
+    svg_dir: Path,
+    # spec_lock — design parameters from Phase 1 that every page must respect
+    spec_lock: dict | None = None,
+    # State machine integration (Task 3)
+    session_id: str = "",
+    on_slide_rendered: callable | None = None,  # (page_index, svg_content) -> None
+) -> AsyncGenerator[str, None]:
+    """Render all slides from an outline, yielding SSE events page-by-page.
+
+    This is the Phase 2 executor for the V2 state machine pipeline.
+    It reads the spec_lock (DesignSpec from Phase 1) to enforce consistent
+    colors and typography across all pages — preventing visual drift.
+
+    Args:
+        outline: Full outline dict with 'slides' array.
+        style: Visual style name.
+        language: Language code.
+        image_mode: Image sourcing mode.
+        pexels_api_key / pixabay_api_key: Stock image API keys.
+        vision_provider / vision_api_key: Vision LLM config.
+        project_dir: Path to write project files.
+        svg_dir: Path to write SVG files (should already exist).
+        spec_lock: Optional DesignSpec dict for color/type consistency.
+        on_slide_rendered: Optional callback(session_id, page_index, svg).
+
+    Yields: SSE event strings (log, status, slide_chunk, slide_page_complete).
+    """
+    slides = outline.get("slides", [])
+    total = len(slides)
+
+    # Derive overlay color from spec_lock if available, else fall back to style defaults
+    overlay_color = ""
+    if spec_lock:
+        cs = spec_lock.get("color_scheme", {}) if isinstance(spec_lock, dict) else getattr(spec_lock, "color_scheme", {})
+        primary = cs.get("primary", "") if cs else ""
+        if primary:
+            overlay_color = _hex_to_rgba(primary, 0.40)
+
+    for i, slide_data in enumerate(slides):
+        slide_num = i + 1
+        layout_type = _resolve_layout_type(slide_data)
+        slide_title = slide_data.get("title", f"Slide {slide_num}")
+
+        # Defensive reset
+        slide_data.pop("inline_image", None)
+
+        yield SSELogChunk(
+            message=f"  [{slide_num}/{total}] {slide_title} — {layout_type}"
+        ).to_string()
+
+        # --- Image pipeline (layout-aware dispatch, streaming events) ---
+        bg_image = ""
+        bg_overlay = overlay_color
+        image_status = "skipped"
+
+        if image_mode != "no_image":
+            if layout_type in _FULL_BLEED_LAYOUTS:
+                image_status = "full_bleed"
+                # Stream the pipeline stages with SSE events
+                async for event in _run_image_pipeline_streaming(
+                    slide_data, pexels_api_key, pixabay_api_key,
+                    vision_provider, vision_api_key, image_mode,
+                    session_id=session_id, page_index=i,
+                ):
+                    yield event
+                winner = slide_data.get("_pipeline_winner")
+                if winner:
+                    try:
+                        theme_hex = _style_theme_color(style)
+                        processed = await asyncio.to_thread(apply_pptist_layout, winner, theme_color=theme_hex)
+                        bg_image = processed.base64_svg_embed
+                    except Exception as exc:
+                        logger.warning(f"Full-bleed layout failed for slide {slide_num}: {exc}")
+                        image_status = "failed"
+                else:
+                    image_status = "failed"
+
+            elif layout_type in _INLINE_IMAGE_LAYOUTS:
+                image_status = "inline"
+                async for event in _run_image_pipeline_streaming(
+                    slide_data, pexels_api_key, pixabay_api_key,
+                    vision_provider, vision_api_key, image_mode,
+                    session_id=session_id, page_index=i,
+                ):
+                    yield event
+                winner = slide_data.get("_pipeline_winner")
+                if winner:
+                    try:
+                        data_uri = await asyncio.to_thread(apply_inline_layout, winner, INLINE_IMAGE_W, INLINE_IMAGE_H)
+                        slide_data["inline_image"] = data_uri
+                    except Exception as exc:
+                        logger.warning(f"Inline layout failed for slide {slide_num}: {exc}")
+                        image_status = "failed"
+                else:
+                    image_status = "failed"
+
+            elif layout_type in _CARD_IMAGE_LAYOUTS:
+                image_status = "card"
+                image_logs = await _fetch_card_images(
+                    slide_data, slide_num,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
+                )
+                for msg in image_logs:
+                    yield SSELogChunk(message=msg).to_string()
+
+            elif layout_type in _FREE_LAYOUT:
+                image_status = "free_layout"
+                image_logs = await _fetch_free_layout_images(
+                    slide_data, slide_num,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key, image_mode,
+                )
+                for msg in image_logs:
+                    yield SSELogChunk(message=msg).to_string()
+
+        # --- Render SVG ---
+        svg_content = render_slide(
+            template_type=layout_type,
+            data=slide_data,
+            style=style,
+            slide_num=slide_num,
+            total=total,
+            background_image=bg_image,
+            overlay_color=bg_overlay,
+            spec_lock=spec_lock,
+        )
+
+        # Write SVG file
+        filename = f"{slide_num:02d}_{layout_type}.svg"
+        svg_path = svg_dir / filename
+        await asyncio.to_thread(svg_path.write_text, svg_content, encoding="utf-8")
+
+        # Callback to state machine
+        if on_slide_rendered:
+            on_slide_rendered(i, svg_content)
+
+        # Yield V2 slide_page_complete (state-machine protocol)
+        from models.sse import SSESlidePageComplete
+        yield SSESlidePageComplete(
+            session_id="",  # caller can override if needed
+            page_index=i,
+            total_pages=total,
+            slide_title=slide_title,
+            svg_content=svg_content,
+            layout_type=layout_type,
+            image_status=image_status,
+        ).to_string()
+
+    # Write design_spec.md
+    title = outline.get("title", "Presentation")
+    spec_path = project_dir / "design_spec.md"
+    spec_content = (
+        f"# {title}\n\n- Style: {style}\n- Language: {language}\n"
+        f"- Generated: {datetime.now().isoformat()}\n"
+    )
+    await asyncio.to_thread(spec_path.write_text, spec_content, encoding="utf-8")
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    """Convert #RRGGBB to rgba(r, g, b, alpha)."""
+    hex_color = hex_color.lstrip("#")
+    if len(hex_color) == 3:
+        hex_color = f"{hex_color[0]*2}{hex_color[1]*2}{hex_color[2]*2}"
+    r, g, b = int(hex_color[0:2], 16), int(hex_color[2:4], 16), int(hex_color[4:6], 16)
+    return f"rgba({r},{g},{b},{alpha:.2f})"
 
 
 # ---------------------------------------------------------------------------

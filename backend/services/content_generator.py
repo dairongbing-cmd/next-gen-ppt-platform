@@ -22,7 +22,14 @@ from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator
 
-from services.svg_templates import render_slide
+from services.svg_templates import render_slide, STYLE_OVERLAYS, INLINE_IMAGE_W, INLINE_IMAGE_H, CARD_IMAGE_W, CARD_IMAGE_H
+from services.image_processor import (
+    search_images,
+    score_images_with_clip,
+    vision_select,
+    apply_pptist_layout,
+    apply_inline_layout,
+)
 from utils.path_helpers import get_projects_dir
 
 logger = logging.getLogger("ppt-platform.content_generator")
@@ -79,24 +86,40 @@ Output MUST be a valid JSON object with this exact structure:
   "date": "",
   "slides": [
     {
-      "type": "cover",
+      "layout_type": "cover",
       "title": "Main Title",
       "subtitle": "Subtitle line",
       "author": "Presenter Name",
       "date": "2026"
     },
     {
-      "type": "content",
-      "title": "Slide title",
+      "layout_type": "split_text_image",
+      "title": "Slide Title",
+      "bullets": ["Point 1", "Point 2", "Point 3"],
+      "image_position": "right",
+      "image_keyword": "business meeting"
+    },
+    {
+      "layout_type": "text_only",
+      "title": "Slide Title",
       "bullets": ["Point 1", "Point 2", "Point 3"]
     },
     {
-      "type": "divider",
+      "layout_type": "transition",
       "title": "Section Name",
       "section_num": 1
     },
     {
-      "type": "ending",
+      "layout_type": "multi_column_cards",
+      "title": "Section Title",
+      "cards": [
+        {"title": "Card 1", "text": "Description text", "image_keyword": "technology"},
+        {"title": "Card 2", "text": "Description text", "image_keyword": "data"},
+        {"title": "Card 3", "text": "Description text", "image_keyword": "design"}
+      ]
+    },
+    {
+      "layout_type": "ending",
       "title": "Thank You",
       "subtitle": "Q&A",
       "contact": "email@example.com"
@@ -104,17 +127,25 @@ Output MUST be a valid JSON object with this exact structure:
   ]
 }
 
-Slide types: "cover", "content", "divider", "ending"
+Layout types explained:
+- "cover": First slide. Full-bleed background image + overlay with title, subtitle, author, date.
+- "split_text_image": Content slide with text on one side and an inset photo on the other. Use image_position ("left"/"right"). Provide image_keyword for the photo search.
+- "text_only": Standard content slide with plain color background, title, and bullet points. NO image.
+- "transition": Section divider with large number and title. Can have a full-bleed background image.
+- "multi_column_cards": Grid of 2-3 cards, each with a small header image (optional), title, and short description.
+- "ending": Closing slide with "Thank You" and contact info. No image.
 
 Rules:
-- First slide MUST be type "cover"
-- Last slide MUST be type "ending"
-- Use "content" for regular content slides (3-5 bullets each)
-- Use "divider" sparingly between major sections
-- Write ALL text in the language specified by the user
-- Each content slide should have 3-5 concise bullet points (not full sentences)
-- Keep bullet points short — max 15 words each
-- Include the presentation title, subtitle, author, and date in the cover slide
+- First slide MUST be layout_type "cover"
+- Last slide MUST be layout_type "ending"
+- Use "split_text_image" for content slides that would benefit from a photo (products, scenery, concepts). Provide a specific image_keyword for image search.
+- Use "text_only" for abstract concepts, data-heavy slides, or when no imagery is needed.
+- Use "multi_column_cards" for feature comparisons, team introductions, or product showcases.
+- Use "transition" sparingly between major sections (at most 1-2 per deck).
+- Each content slide should have 3-5 concise bullet points (not full sentences).
+- Keep bullet points short — max 15 words each.
+- image_keyword should be a short, specific search term in English for stock photo search.
+- Write ALL text in the language specified by the user.
 
 Return ONLY the JSON object. No other text."""
 
@@ -222,6 +253,206 @@ def _extract_json(text: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Layout type resolution (backward compat + normalization)
+# ---------------------------------------------------------------------------
+
+# Maps legacy "type" field values to new "layout_type" values
+_LEGACY_TYPE_MAP = {
+    "cover": "cover",
+    "content": "text_only",
+    "divider": "transition",
+    "ending": "ending",
+}
+
+# Layouts that get full-bleed background images + overlay
+_FULL_BLEED_LAYOUTS = {"cover", "transition"}
+
+# Layouts that get local inline images (NO overlay)
+_INLINE_IMAGE_LAYOUTS = {"split_text_image"}
+
+# Layouts with card-level images (NO overlay)
+_CARD_IMAGE_LAYOUTS = {"multi_column_cards"}
+
+# Layouts that never get images
+_NO_IMAGE_LAYOUTS = {"text_only", "ending"}
+
+
+def _resolve_layout_type(slide_data: dict) -> str:
+    """Resolve the effective layout_type from slide data.
+
+    Supports both the new 'layout_type' field and the legacy 'type' field.
+    """
+    if "layout_type" in slide_data:
+        return slide_data["layout_type"]
+    legacy_type = slide_data.get("type", "content")
+    return _LEGACY_TYPE_MAP.get(legacy_type, "text_only")
+
+
+def _image_keyword_for_slide(slide_data: dict) -> str:
+    """Extract the image search keyword for a slide.
+
+    Prefers an explicit image_keyword field; falls back to title + first bullet.
+    """
+    if slide_data.get("image_keyword"):
+        return str(slide_data["image_keyword"])[:120]
+    title = slide_data.get("title", "")
+    bullets = slide_data.get("bullets", [])
+    first_bullet = bullets[0] if bullets else ""
+    if first_bullet:
+        return f"{title} {first_bullet}"[:120]
+    return title[:120]
+
+
+# ---------------------------------------------------------------------------
+# Image pipeline helpers
+# ---------------------------------------------------------------------------
+
+# Theme colors per style for the image overlay (hex, used by apply_pptist_layout)
+_STYLE_THEME_COLORS = {
+    "magazine": "#1A1A2E",
+    "swiss": "#000000",
+    "glassmorphism": "#0F0F23",
+    "brutalist": "#000000",
+}
+
+
+def _style_theme_color(style: str) -> str:
+    return _STYLE_THEME_COLORS.get(style, "#0F0F23")
+
+
+# ---------------------------------------------------------------------------
+# Image pipeline dispatch helpers (layout-aware)
+# ---------------------------------------------------------------------------
+
+
+async def _run_image_pipeline_for_slide(
+    slide_data: dict,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+) -> tuple[object, list[str]]:
+    """Run the 10→3→1 image pipeline and return (winner, [log_messages])."""
+    logs: list[str] = []
+    keyword = _image_keyword_for_slide(slide_data)
+    logs.append(f"  Searching image for: '{keyword}'...")
+
+    try:
+        candidates = await search_images(keyword, pexels_api_key, pixabay_api_key)
+    except Exception as exc:
+        logs.append(f"  Search failed: {exc}")
+        return None, logs
+
+    if not candidates:
+        logs.append(f"  No images found for '{keyword}'")
+        return None, logs
+
+    try:
+        top3 = await score_images_with_clip(keyword, candidates)
+        winner = await vision_select(keyword, top3, vision_provider, vision_api_key)
+        logs.append(f"  Image: {winner.provider} | CLIP={winner.clip_score:.4f}")
+        return winner, logs
+    except Exception as exc:
+        logger.warning(f"Image selection failed: {exc}")
+        logs.append(f"  Image selection skipped: {exc}")
+        return None, logs
+
+
+async def _fetch_and_apply_full_bleed(
+    slide_data: dict,
+    style: str,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+    bg_image_ref: list[str],
+) -> list[str]:
+    """Fetch image and apply full-bleed layout with overlay. Returns log messages."""
+    logs: list[str] = []
+    winner, pipe_logs = await _run_image_pipeline_for_slide(
+        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+    )
+    logs.extend(pipe_logs)
+    if winner is None:
+        return logs
+
+    try:
+        theme_hex = _style_theme_color(style)
+        processed = await asyncio.to_thread(apply_pptist_layout, winner, theme_color=theme_hex)
+        bg_image_ref[0] = processed.base64_svg_embed
+    except Exception as exc:
+        logger.warning(f"Full-bleed layout failed: {exc}")
+        logs.append(f"  Background image skipped: {exc}")
+    return logs
+
+
+async def _fetch_and_apply_inline(
+    slide_data: dict,
+    slide_num: int,
+    target_w: int,
+    target_h: int,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+) -> list[str]:
+    """Fetch image and apply inline layout (no overlay). Returns log messages."""
+    logs: list[str] = []
+    winner, pipe_logs = await _run_image_pipeline_for_slide(
+        slide_data, pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+    )
+    logs.extend(pipe_logs)
+    if winner is None:
+        return logs
+
+    try:
+        data_uri = await asyncio.to_thread(apply_inline_layout, winner, target_w, target_h)
+        slide_data["inline_image"] = data_uri
+    except Exception as exc:
+        logger.warning(f"Inline layout failed for slide {slide_num}: {exc}")
+        logs.append(f"  Inline image skipped: {exc}")
+    return logs
+
+
+async def _fetch_card_images(
+    slide_data: dict,
+    slide_num: int,
+    pexels_api_key: str,
+    pixabay_api_key: str,
+    vision_provider: str,
+    vision_api_key: str,
+) -> list[str]:
+    """Fetch images for each card in a multi_column_cards slide. Returns log messages."""
+    all_logs: list[str] = []
+    cards = slide_data.get("cards", [])
+    if not cards:
+        return all_logs
+
+    for i, card in enumerate(cards):
+        card_keyword = card.get("image_keyword", "")
+        if not card_keyword:
+            continue
+
+        all_logs.append(f"  Card {i + 1}: searching '{card_keyword}'...")
+        try:
+            candidates = await search_images(card_keyword, pexels_api_key, pixabay_api_key)
+            if not candidates:
+                all_logs.append(f"  Card {i + 1}: no images found")
+                continue
+
+            top3 = await score_images_with_clip(card_keyword, candidates)
+            winner = await vision_select(card_keyword, top3, vision_provider, vision_api_key)
+            data_uri = await asyncio.to_thread(apply_inline_layout, winner, CARD_IMAGE_W, CARD_IMAGE_H)
+            card["image"] = data_uri
+            all_logs.append(f"  Card {i + 1}: {winner.provider} | CLIP={winner.clip_score:.4f}")
+        except Exception as exc:
+            logger.warning(f"Card {i + 1} image failed: {exc}")
+            all_logs.append(f"  Card {i + 1} image skipped: {exc}")
+
+    return all_logs
+
+
+# ---------------------------------------------------------------------------
 # Main content generation orchestrator
 # ---------------------------------------------------------------------------
 
@@ -235,9 +466,17 @@ async def generate_slide_content(
     content_provider: str = "claude",
     content_api_key: str = "",
     content_model: str | None = None,
+    image_mode: str = "none",
+    pexels_api_key: str = "",
+    pixabay_api_key: str = "",
+    vision_provider: str = "claude",
+    vision_api_key: str = "",
     _result: list[Path] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Generate slide content via LLM, render SVGs, write project directory.
+
+    When image_mode != "none" and content slides, runs the 10→3→1 image
+    pipeline to fetch background images from free stock libraries.
 
     Yields SSE event strings. Writes the project directory Path into _result[0]
     before the final yield (since Python async generators cannot use return value).
@@ -276,11 +515,11 @@ async def generate_slide_content(
     # Step 3: Render each slide to SVG
     for i, slide_data in enumerate(slides):
         slide_num = i + 1
-        slide_type = slide_data.get("type", "content")
+        layout_type = _resolve_layout_type(slide_data)
         slide_title = slide_data.get("title", f"Slide {slide_num}")
 
         # Inject global metadata into cover
-        if slide_type == "cover":
+        if layout_type == "cover":
             slide_data.setdefault("author", author)
             slide_data.setdefault("date", date_str)
             if "subtitle" not in slide_data:
@@ -288,21 +527,53 @@ async def generate_slide_content(
 
         yield SSEStatusResponse(status=f"Rendering slide {slide_num}/{len(slides)}: {slide_title}").to_string()
 
+        # --- Image pipeline — layout-aware dispatch ---
+        bg_image = ""
+        bg_overlay = ""
+        image_logs: list[str] = []
+
+        if image_mode != "none":
+            if layout_type in _FULL_BLEED_LAYOUTS:
+                bg_image_ref: list[str] = [""]
+                image_logs = await _fetch_and_apply_full_bleed(
+                    slide_data, style, pexels_api_key, pixabay_api_key,
+                    vision_provider, vision_api_key, bg_image_ref,
+                )
+                bg_image = bg_image_ref[0]
+
+            elif layout_type in _INLINE_IMAGE_LAYOUTS:
+                image_logs = await _fetch_and_apply_inline(
+                    slide_data, slide_num, INLINE_IMAGE_W, INLINE_IMAGE_H,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+                )
+
+            elif layout_type in _CARD_IMAGE_LAYOUTS:
+                image_logs = await _fetch_card_images(
+                    slide_data, slide_num,
+                    pexels_api_key, pixabay_api_key, vision_provider, vision_api_key,
+                )
+
+        # Yield accumulated image pipeline logs
+        for msg in image_logs:
+            yield SSELogChunk(message=msg).to_string()
+
         # Render SVG from template
         svg_content = render_slide(
-            template_type=slide_type,
+            template_type=layout_type,
             data=slide_data,
             style=style,
             slide_num=slide_num,
             total=len(slides),
+            background_image=bg_image,
+            overlay_color=bg_overlay,
         )
 
         # Write SVG file
-        filename = f"{slide_num:02d}_{slide_type}.svg"
+        filename = f"{slide_num:02d}_{layout_type}.svg"
         svg_path = svg_dir / filename
         await asyncio.to_thread(svg_path.write_text, svg_content, encoding="utf-8")
 
-        yield SSELogChunk(message=f"  [{slide_num}/{len(slides)}] {filename} — {slide_type}").to_string()
+        yield SSELogChunk(message=f"  [{slide_num}/{len(slides)}] {filename} — {layout_type}").to_string()
 
     # Step 4: Write design_spec.md for ppt-master compatibility
     spec_path = project_dir / "design_spec.md"

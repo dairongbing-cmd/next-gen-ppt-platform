@@ -639,6 +639,54 @@ def apply_pptist_layout(
     )
 
 
+def apply_inline_layout(
+    candidate: ImageCandidate,
+    target_width: int,
+    target_height: int,
+) -> str:
+    """Process an image for inline/local placement within a slide (NOT full-bleed).
+
+    Center-crops the source image to match the target region's aspect ratio,
+    then resizes to exact target dimensions. Returns a base64 PNG data URI
+    ready for SVG <image href="..."> embedding.
+
+    Critically, NO semi-transparent overlay is applied — inline content images
+    must remain bright and clear for professional presentation layouts.
+    """
+    import base64
+
+    # Load image
+    if candidate.image_data:
+        img = Image.open(BytesIO(candidate.image_data)).convert("RGB")
+    else:
+        try:
+            resp = requests.get(candidate.download_url or candidate.thumbnail_url, timeout=15)
+            resp.raise_for_status()
+            img = Image.open(BytesIO(resp.content)).convert("RGB")
+        except Exception as exc:
+            raise RuntimeError(f"Failed to download image for inline processing: {exc}") from exc
+
+    orig_w, orig_h = img.size
+    logger.info(
+        f"Inline layout: {orig_w}x{orig_h} → Cover crop → {target_width}x{target_height}"
+    )
+
+    # Center-crop to match target aspect ratio, then resize
+    cropped = _cover_crop(img, target_width, target_height)
+    resized = cropped.resize((target_width, target_height), Image.LANCZOS)
+
+    # Encode as PNG — no overlay
+    output_buf = BytesIO()
+    resized.save(output_buf, format="PNG", optimize=True)
+    output_buf.seek(0)
+
+    b64 = base64.b64encode(output_buf.getvalue()).decode("ascii")
+    data_uri = f"data:image/png;base64,{b64}"
+
+    logger.info(f"Inline image ready: {target_width}x{target_height}, {len(output_buf.getvalue()) // 1024}KB")
+    return data_uri
+
+
 def _cover_crop(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
     """Center-crop an image to match the target aspect ratio (Cover mode).
 

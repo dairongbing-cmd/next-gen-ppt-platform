@@ -4,7 +4,7 @@
 
 1. **True DrawingML 原生导出**：严禁截图转存或单页大图拼凑。导出的 .pptx 必须是由真实形状、原生文本框和级联入场动画构成的 100% 可编辑文件。
 2. **两阶段多模态配图**：必须严格执行"10张网图 → 本地 CLIP 筛至3张 → Claude Vision 精选1张"的过滤逻辑。严禁直接取第一张，严禁将10张全部丢给云端。
-3. **PPTist 视觉安全规范**：非 16:9 图片必须应用中心等比例裁剪填充（Cover 模式），图片上方必须叠加 30%~50% 透明度的主题色蒙层，确保文本易读性。
+3. **PPTist 视觉安全规范**：非 16:9 图片必须应用中心等比例裁剪填充（Cover 模式）。全屏背景图（封面/过渡页）上方叠加 30%~50% 透明主题色蒙层；内容内嵌插图（split_text_image / 多列卡片）绝对禁止叠加蒙层，保持图片原本高清明亮。
 4. **动态上下文锚定**：每次成功完成子任务或修复 Bug 后，必须自发更新本文件。
 
 ---
@@ -32,6 +32,14 @@
 - [x] 集成 Pexels/Pixabay API 批量检索
 - [x] 集成 Claude 3.5 Sonnet Vision API 决赛打分
 - [x] 实现 PPTist 规范 Cover 裁剪与半透明蒙层算法
+- [x] 重构排版布局系统 — 分离全屏背景图与内容内嵌插图
+  - [x] 扩展大纲 layout_type schema：cover / transition / text_only / split_text_image / multi_column_cards / ending
+  - [x] 新增 apply_inline_layout()：无蒙层局部插图区域裁剪
+  - [x] 新增 split_text_image 模板（左文右图 / 右文左图，插图区域 520×400）
+  - [x] 新增 multi_column_cards 模板（卡片网格，每卡可选 header 图 300×170）
+  - [x] 全屏背景+蒙层仅限 cover / transition 或 use_as_background: true
+  - [x] 向前兼容旧 type 字段自动映射至新 layout_type
+  - [x] LLM 系统提示词升级为 layout_type + image_keyword 驱动
 
 ### 阶段四：前端现代化双栏工作台搭建与联调
 - [x] 初始化 Next.js + Tailwind CSS + Shadcn UI 项目
@@ -51,17 +59,17 @@
 
 ## Current Focus
 
-**当前阶段**：阶段四 ✅ 已完成 → 准备进入阶段五
+**当前阶段**：阶段四 ✅ 已完成 → 排版布局系统重构已完成 → 准备进入阶段五
+
+**最近完成**：布局系统重构 — 修复"万物皆背景"Bug
+- 新增 5 种 layout_type：cover / transition / text_only / split_text_image / multi_column_cards
+- 全屏背景+蒙层仅用于封面和过渡页；内容插图使用局部区域，保持图片高清明亮
+- LLM 系统提示词升级，自动输出 image_keyword 驱动配图搜索
+- 向前兼容旧 type 字段
 
 **当前任务**：Docker 化部署，docker-compose up 一键启动全栈
 
-**阶段四完成概要**：
-- Next.js 16 + Tailwind CSS v4 + Shadcn UI v4，TypeScript 零错误
-- 双栏布局：左侧 380px 控制面板（暗色主题）+ 右侧全屏预览画布
-- ControlPanel 组件：Prompt 输入框、风格/语气/配图模式下拉菜单、页数滑块、主题色 + 蒙层透明度滑块、3 个 API Key 输入框、配图管线测试按钮
-- PreviewCanvas 组件：SVG 实时渲染（dangerouslySetInnerHTML）、幻灯片左右翻页、状态栏、实时日志面板、下载 .pptx 按钮
-- useSSE hook：EventSource 流式解析 6 种事件类型（slide_chunk/status/log/error/complete/image_ready）
-- 前后端联通验证：SSE 流从 :8000 → :3000，CORS 通过
+**技术全景文档**：详见 [PROJECT_SUMMARY.md](./PROJECT_SUMMARY.md) — 含架构图、双模型配图流程图、核心 Bug 修复记录、待完成优化项
 
 **如何启动：**
 ```bash

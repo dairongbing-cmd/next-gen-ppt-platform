@@ -49,6 +49,11 @@ async def generate_presentation_stream(request: GeneratePresentationRequest):
             content_provider=request.content_provider,
             content_api_key=request.content_api_key,
             content_model=request.content_model or None,
+            image_mode=request.image_mode,
+            pexels_api_key=request.pexels_api_key,
+            pixabay_api_key=request.pixabay_api_key,
+            vision_provider=request.vision_provider,
+            vision_api_key=request.vision_api_key,
             _result=result,
         ):
             yield event
@@ -87,6 +92,11 @@ async def generate_presentation_stream_get(
     content_provider: str = Query(default="claude"),
     content_api_key: str = Query(default=""),
     content_model: str = Query(default=""),
+    image_mode: str = Query(default="none"),
+    pexels_api_key: str = Query(default=""),
+    pixabay_api_key: str = Query(default=""),
+    vision_provider: str = Query(default="claude"),
+    vision_api_key: str = Query(default=""),
 ):
     """GET variant for ease of testing in Swagger UI and EventSource from browser."""
     request = GeneratePresentationRequest(
@@ -98,6 +108,11 @@ async def generate_presentation_stream_get(
         content_provider=content_provider,
         content_api_key=content_api_key,
         content_model=content_model,
+        image_mode=image_mode,
+        pexels_api_key=pexels_api_key,
+        pixabay_api_key=pixabay_api_key,
+        vision_provider=vision_provider,
+        vision_api_key=vision_api_key,
     )
     return await generate_presentation_stream(request)
 

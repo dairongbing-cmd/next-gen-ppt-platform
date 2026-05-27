@@ -33,9 +33,14 @@ class GeneratePresentationRequest(BaseModel):
     content_api_key: str = Field(default="", description="API key for the content LLM provider")
     content_model: str = Field(default="", description="Model override for content LLM (empty = use default)")
 
+    # Image pipeline
+    pexels_api_key: str = Field(default="", description="Pexels API key")
+    pixabay_api_key: str = Field(default="", description="Pixabay API key")
+    vision_provider: str = Field(default="claude", description="Vision LLM provider for image selection")
+    vision_api_key: str = Field(default="", description="API key for vision LLM provider")
+
     # API key overrides (legacy)
     anthropic_api_key: str | None = Field(default=None, description="Anthropic API key override")
-    pexels_api_key: str | None = Field(default=None, description="Pexels API key override")
 
 
 class PresentationResponse(BaseModel):

@@ -59,7 +59,7 @@ function defaultSettings(): AppSettings {
   };
 }
 
-function loadSettings(): AppSettings {
+export function loadSettings(): AppSettings {
   if (typeof window === "undefined") return defaultSettings();
   try {
     const raw = localStorage.getItem(STORAGE_KEY);

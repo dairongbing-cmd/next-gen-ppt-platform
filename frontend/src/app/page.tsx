@@ -2,7 +2,7 @@
 
 import { useCallback, useState } from "react";
 import ControlPanel, { type GenerateParams } from "@/components/ControlPanel";
-import SettingsPanel from "@/components/SettingsPanel";
+import SettingsPanel, { loadSettings } from "@/components/SettingsPanel";
 import PreviewCanvas from "@/components/PreviewCanvas";
 import { useSSE } from "@/hooks/useSSE";
 import { streamUrl, downloadUrl } from "@/lib/api";
@@ -27,6 +27,7 @@ export default function Home() {
     (params: GenerateParams) => {
       const apiKey = params.contentApiKey || getStoredApiKey(params.contentProvider);
       const model = getStoredModel(params.contentProvider);
+      const settings = loadSettings();
 
       const url = streamUrl({
         prompt: params.prompt,
@@ -37,6 +38,11 @@ export default function Home() {
         content_provider: params.contentProvider,
         content_api_key: apiKey,
         content_model: model,
+        image_mode: params.imageMode,
+        pexels_api_key: settings.pexelsApiKey,
+        pixabay_api_key: settings.pixabayApiKey,
+        vision_provider: settings.visionProvider,
+        vision_api_key: settings.visionApiKey,
       });
       connect(url);
     },
